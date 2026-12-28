@@ -49,7 +49,7 @@ import subprocess
 import tempfile
 
 from . import house_mesh
-from . import frontage, groundshape
+from . import facade, frontage, groundshape
 from . import setting as setting_mod
 
 BLENDER = os.environ.get("BLENDER_BIN", "blender")
@@ -134,6 +134,7 @@ _WALL = {
     "wood": (0.25, 0.15, 0.08),
     "timber": (0.25, 0.15, 0.08),
 }
+_BRICKS = ("brick", "red_brick", "yellow_brick", "london_stock")
 _DOOR = {"green": (0.022, 0.050, 0.040), "white": (0.74, 0.74, 0.72),
          "black": (0.012, 0.012, 0.013), "red": (0.19, 0.016, 0.014),
          "blue": (0.018, 0.045, 0.125), "brown": (0.085, 0.038, 0.018),
@@ -145,6 +146,7 @@ _ROOF = {
     "clay": (0.145, 0.055, 0.032),
     "slate": (0.026, 0.028, 0.032),
     "concrete": (0.058, 0.049, 0.041),
+    "old_tile": (0.078, 0.063, 0.050),
     "metal": (0.18, 0.19, 0.20),
     "thatch": (0.34, 0.26, 0.13),
 }
@@ -209,9 +211,13 @@ def palette(bld) -> dict:
         "frame_rgb": [0.80, 0.80, 0.78],
         "door_rgb": list(_DOOR.get(m.get("door_colour"), _DOOR["green"])),
         "wall_rgb": list(wall),
+        "upper_rgb": [0.56, 0.50, 0.385],            # cream masonry paint
+        "brick_rgb": list(wall if wall_mat in _BRICKS
+                          else _WALL["red_brick"]),
         "roof_rgb": list(roof),
         # Concrete tiles are big and rolled; clay and slate lie flat.
         "roof_rolled": used.get("roof") == "concrete",
+        "roof_aged": used.get("roof") == "old_tile",
         # Render and stone are smooth; brick gets a bond pattern.
         "wall_is_masonry": wall_mat not in ("render", "plaster", "concrete"),
         "recorded": used,
@@ -221,13 +227,13 @@ def palette(bld) -> dict:
 
 # ------------------------------------------------------- geometry
 
-def solid_mesh(solid: dict, holes=None) -> dict:
+def solid_mesh(solid: dict, holes=None, look=None) -> dict:
     """Walls and roof for one block, as verts and faces in metres.
 
     The maths is house_mesh.shell, and its ridge is Building.ridge_m to
     the millimetre: the picture and the schedules are one building.
     """
-    return house_mesh.shell(solid, holes)
+    return house_mesh.shell(solid, holes, look)
 
 
 # ------------------------------------------------------- openings
@@ -260,7 +266,8 @@ def opening_quads(blocks, openings, inset=house_mesh.REVEAL_M):
     return out
 
 
-def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
+def derived_openings(blocks, storeys_by_block, joined=(), door_side=None,
+                     look=None):
     """Where a house this size usually has its door and windows.
 
     INDICATIVE AND LABELLED AS SUCH: no public record says where a
@@ -269,6 +276,8 @@ def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
     """
     out = []
     joined = set(joined)
+    look = look or {}
+    tall = look.get("bay") not in (None, "no")
     for k, b in enumerate(blocks):
         n = max(1, int(storeys_by_block.get(b["id"], 2)))
         # The door is on the open side of a pair unless somebody who has
@@ -278,12 +287,12 @@ def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
         # Upstairs windows of this kind of house sit right under the eaves.
         head = min(2.35, float(b.get("storey_height") or 2.65) - 0.17)
 
-        def put(edge, lvl, centre, w, h, sill, kind="window"):
+        def put(edge, lvl, centre, w, h, sill, kind="window", most=0.46):
             (ax, ay), (bx, by) = edge_points(b, edge)
             L = math.hypot(bx - ax, by - ay)
             if mirror:
                 centre = 1.0 - centre
-            w = min(w, L * 0.46)
+            w = min(w, L * most)
             a = min(max(centre * L - w / 2.0, 0.35), L - w - 0.35)
             out.append({"block_id": b["id"], "edge": edge, "kind": kind,
                         "along_m": a, "width": w, "height": h,
@@ -294,13 +303,23 @@ def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
             if edge in joined or L < 2.2:
                 continue
             for lvl in range(n):
-                if edge == "front":
+                if edge == "front" and k and L <= 3.6:
+                    # one window, or the garage door, in a side extension
+                    if lvl == 0 and look.get("garage") == "yes" and L > 2.2:
+                        put(edge, lvl, 0.5, 2.3, 2.1, 0.0, "garage", 0.95)
+                    elif lvl == 0:
+                        put(edge, lvl, 0.5, 1.8, 1.25, 1.0, most=0.72)
+                    else:
+                        put(edge, lvl, 0.5, 1.8, 1.2, head - 1.2, most=0.72)
+                elif edge == "front":
                     # The hall and stairs run up the open side, and the
                     # big rooms are against the party wall.
                     if lvl == 0 and k == 0:
                         put(edge, lvl, 0.24, 0.90, 2.08, 0.0, "door")
                     elif lvl == 0:
                         put(edge, lvl, 0.24, 0.95, 1.0, 1.1)
+                    elif tall:
+                        put(edge, lvl, 0.24, 1.07, 1.2, head - 1.2)
                     else:
                         put(edge, lvl, 0.24, 0.98, 0.98, head - 0.98)
                     if L > 3.6:
@@ -373,13 +392,28 @@ def best_sun(bld, side_left: bool, lat, lon):
     return best[1], best[2]
 
 
-def _built(solid, plan, openings, *, near, pipes=True, stack=True, look=None):
-    """One house, ready for the scene."""
+def _built(solid, plan, openings, *, near, pipes=True, stack=True, look=None,
+           cover=(), front=None):
+    """One house, ready for the scene. `front`: facade.layout() for it."""
     parts, holes = house_mesh.details(solid, plan, openings, pipes=pipes,
-                                      stack=stack, look=look)
+                                      stack=stack, look=look, cover=cover)
     form = house_mesh.roof_form(solid)
-    return {"shell": solid_mesh(solid, holes), "parts": parts,
-            "planes": form["planes"], "ridges": form["ridges"],
+    planes, lean = list(form["planes"]), []
+    if front and front["bay"]:
+        more, gaps, tiled = facade.bay(
+            front, plan, float(solid.get("eaves_m", 5.3)),
+            solid.get("roof") or {}, look,
+            house_mesh.upper_mat(look, "front"))
+        parts = parts + more
+        holes["front"] = holes.get("front", []) + gaps
+        planes += tiled
+    if front and front["lean"]:
+        more, lean, _ = facade.lean_to(front, plan, look)
+        parts = parts + more
+    return {"shell": solid_mesh(solid, holes, look), "parts": parts,
+            "planes": planes, "lean": lean, "ridges": form["ridges"],
+            # how many of the planes are the roof that was measured
+            "measured": len(form["planes"]),
             "roof_kind": form["kind"], "near": near, "floor": 0.0,
             "ring": [tuple(p[:2]) for p in solid["ring"]]}
 
@@ -393,7 +427,7 @@ def _turned(house, cx, cy, ang, up=0.0):
     house["shell"]["verts"] = [go(p) for p in house["shell"]["verts"]]
     for m in house["parts"]:
         m["verts"] = [go(p) for p in m["verts"]]
-    for p in house["planes"]:
+    for p in house["planes"] + house["lean"]:
         p["poly"] = [go(q) for q in p["poly"]]
         p["eave"] = [go(q) for q in p["eave"]]
     house["ridges"] = [[go(q) for q in r] for r in house["ridges"]]
@@ -454,6 +488,10 @@ def _plan(solid, bid):
     x0, y0, x1, y1 = house_mesh.corners(solid["ring"])
     return {"id": bid, "x": x0, "y": y0, "width": x1 - x0, "depth": y1 - y0,
             "base_m": float(solid.get("base_m", 0.0)),
+            "storeys": max(1, round(
+                (float(solid.get("eaves_m", 5.3))
+                 - float(solid.get("base_m", 0.0)))
+                / float(solid.get("storey_height") or 2.65))),
             "storey_height": float(solid.get("storey_height") or 2.65)}
 
 
@@ -462,28 +500,38 @@ def scene(massing: dict, bld=None) -> dict:
     solids = massing.get("solids") or []
     if not solids:
         raise NotAvailable("there is no geometry to render")
-    plan, storeys = [], {}
-    for i, s in enumerate(solids):
-        b = _plan(s, s.get("id") or f"b{i}")
-        plan.append(b)
-        storeys[b["id"]] = max(1, round(
-            (float(s.get("eaves_m", 5.3)) - b["base_m"]) / b["storey_height"]))
+    plan = [_plan(s, s.get("id") or f"b{i}") for i, s in enumerate(solids)]
+    storeys = {b["id"]: b["storeys"] for b in plan}
     recorded = [o.as_dict() if hasattr(o, "as_dict") else dict(o)
                 for o in (getattr(bld, "openings", None) or [])]
     joined = tuple((solids[0].get("roof") or {}).get("joined") or ())
     look = getattr(bld, "materials", None) or {}
-    openings = recorded or [
-        o for o in derived_openings(plan, storeys, joined,
-                                    look.get("door_side"))
-        if not _covered(o, plan)]
+    front = facade.layout(plan, storeys, joined, look)
+    openings = [o for o in recorded or derived_openings(
+        plan, storeys, joined, look.get("door_side"), look)
+        if not facade.hidden(o, plan, front)
+        and (recorded or not _covered(o, plan))]
+    solid_box = [(b["x"], b["y"], b["x"] + b["width"], b["y"] + b["depth"],
+                  float(s.get("eaves_m", 5.3)))
+                 for s, b in zip(solids, plan)]
     blocks = [_built(s, b, [o for o in openings
                             if o.get("block_id") == b["id"]],
                      near=True, look=look,
-                     stack=i == 0 and look.get("chimney") != "no")
+                     stack=i == 0 and look.get("chimney") != "no",
+                     cover=[c for k, c in enumerate(solid_box) if k != i],
+                     front=front if i == 0 else None)
               for i, (s, b) in enumerate(zip(solids, plan))]
     xs = [v[0] for b in blocks for v in b["shell"]["verts"]]
     ys = [v[1] for b in blocks for v in b["shell"]["verts"]]
-    return {"blocks": blocks, "openings": opening_quads(plan, openings),
+    quads = opening_quads(plan, openings)
+    if front["lean"]:
+        quads.append({"kind": "door", "edge": "front",
+                      "quad": facade.lean_to(front, plan[0], look)[2]})
+    x0, x1 = facade.front_run(plan)
+    return {"blocks": blocks, "openings": quads,
+            # everything outdoors is laid out from the whole front
+            "front": [x0, plan[0]["y"], x1,
+                      max(b["y"] + b["depth"] for b in plan)],
             "opening_source": "model" if recorded else "derived",
             "bounds": [min(xs), min(ys), max(xs), max(ys)],
             "top": max(b["shell"]["top"] for b in blocks),
@@ -521,7 +569,8 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
     # Same builder, so the same windows and stacks; but whatever this house
     # has done to its own front door, next door has not.
     look = {k: v for k, v in look.items() if k not in (
-        "door_style", "porch", "chimney_brick", "curtains")}
+        "door_style", "porch", "garage", "chimney_brick", "curtains",
+        "window_surround")}
     ends = look.get("chimney") == "ends"
     for side in joined & set(opposite):
         w = main["width"]
@@ -531,10 +580,14 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
                 [x0, rect[3]]]
         twin = dict(solid, ring=ring, roof=roof)
         p = _plan(twin, "attached")
-        n = max(1, round(float(solid["eaves_m"]) / main["storey_height"]))
-        out.append(_built(twin, p, derived_openings(
-            [p], {"attached": n}, roof["joined"],
-            opposite.get(door_side)), near=True, stack=ends, look=look))
+        n = {"attached": p["storeys"]}
+        its = dict(look, door_side=opposite.get(door_side))
+        front = facade.layout([p], n, roof["joined"], its)
+        out.append(_built(twin, p, [
+            o for o in derived_openings([p], n, roof["joined"],
+                                        opposite.get(door_side), look)
+            if not facade.hidden(o, [p], front)],
+            near=True, stack=ends, look=look, front=front))
     rings = ((getattr(bld, "setting", None) or {}).get("neighbours") or [])
     from .model import oriented_bbox
     for ring in rings[:limit]:
@@ -559,10 +612,12 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
         if getattr(bld, "terrain", None):       # its own ground, not ours
             up = float(groundshape.at(bld.terrain, [q[0] for q in ring],
                                       [q[1] for q in ring]).mean())
-        out.append(_turned(_built(s, p, derived_openings([p], {"n": n}),
-                                  near=False, pipes=False, look=look,
-                                  stack=look.get("chimney") != "no"),
-                           cx, cy, ang, up))
+        its = facade.layout([p], {"n": n}, (), look)
+        out.append(_turned(_built(s, p, [
+            o for o in derived_openings([p], {"n": n}, look=look)
+            if not facade.hidden(o, [p], its)],
+            near=False, pipes=False, look=look, front=its,
+            stack=look.get("chimney") != "no"), cx, cy, ang, up))
     for h in out:
         for part in h["parts"]:
             if part["mat"] == "door":
@@ -576,7 +631,7 @@ def _srgb(rgb):
 
 
 # Behind-the-glass parts are only worth drawing with real light.
-_SCREEN_SKIPS = {"room", "curtain", "mortar", "lead"}
+_SCREEN_SKIPS = {"room", "curtain", "mortar"}
 
 
 def screen_look(massing, bld) -> dict:
@@ -612,9 +667,14 @@ def screen_look(massing, bld) -> dict:
                     put(mat, False, *groundshape.drape(q, ground, lift, 0.5))
     for own, houses in ((True, sc["blocks"]), (False, around)):
         for h in houses:
-            for kind in ("wall", "roof"):
-                put(kind, own, h["shell"]["verts"],
+            for kind in ("wall", "upper", "roof"):
+                put("felt" if kind == "roof" and h["roof_kind"] == "flat"
+                    else kind, own, h["shell"]["verts"],
                     [f for k, f in h["shell"]["faces"] if k == kind])
+            for kind, planes in (("roof", h["planes"][h["measured"]:]),
+                                 ("leanroof", h["lean"])):
+                for p in planes:
+                    put(kind, own, p["poly"], [tuple(range(len(p["poly"])))])
             for p in h["parts"]:
                 if p["mat"] not in _SCREEN_SKIPS:
                     put(p["mat"], own, p["verts"], p["faces"])
@@ -623,6 +683,8 @@ def screen_look(massing, bld) -> dict:
                    for (m, own), (v, t) in meshes.items() if t],
         "colours": {
             "wall": _srgb(pal["wall_rgb"]), "soldier": _srgb(pal["wall_rgb"]),
+            "upper": _srgb(pal["upper_rgb"]),
+            "dressing": _srgb(pal["brick_rgb"]),
             "roof": _srgb(pal["roof_rgb"]), "door": _srgb(pal["door_rgb"]),
             "frame": _srgb(pal["frame_rgb"]),
             "fascia": _srgb(pal["frame_rgb"])},
@@ -640,7 +702,7 @@ def _garden(massing, bld, sc) -> dict:
     door = next((o for o in sc["openings"] if o["kind"] == "door"
                  and o["edge"] == "front"), None)
     return setting_mod.garden(
-        house_mesh.corners(massing["solids"][0]["ring"]), sc["joined"],
+        tuple(sc["front"]), sc["joined"],
         mapped, seed_rects=[house_mesh.corners(r)
                             for r in mapped.get("neighbours") or []],
         door_x=(door["quad"][0][0] + door["quad"][1][0]) / 2.0
@@ -652,7 +714,7 @@ def _pave(massing, sc, g, ground):
     edge_y = g.pop("edge_y")
     if not g["slabs"]:
         return ground
-    rect = house_mesh.corners(massing["solids"][0]["ring"])
+    rect = tuple(sc["front"])
     parts, ground, foot = frontage.paved(rect, sc["joined"], edge_y, ground,
                                          g["steps"],
                                          [o["quad"] for o in sc["openings"]
@@ -687,7 +749,7 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
     """Everything Blender is told. No yaw means "from the street"."""
     sc = scene(massing, bld)
     pal = palette(bld if bld is not None else _NoMaterials())
-    rect = house_mesh.corners(massing["solids"][0]["ring"])
+    rect = tuple(sc["front"])
     joined = sc["joined"]
     if yaw is None:
         cam = setting_mod.street_camera(rect, joined, sc["top"])

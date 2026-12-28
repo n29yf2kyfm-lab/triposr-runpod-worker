@@ -277,7 +277,8 @@ class MeshBuilder {
       drive: [0.32, 0.16, 0.12], doorx: [0.80, 0.79, 0.77],
       white: [0.86, 0.85, 0.83], timber: [0.24, 0.18, 0.15],
       slab: [0.53, 0.50, 0.45], planter: [0.72, 0.72, 0.72],
-      net: [0.88, 0.89, 0.88], sooty: [0.36, 0.34, 0.32], joint: [0.28, 0.28, 0.21],
+      net: [0.88, 0.89, 0.88], sooty: [0.36, 0.34, 0.32],
+      felt: [0.27, 0.28, 0.27], leanroof: [0.37, 0.25, 0.21], lead: [0.40, 0.41, 0.43], joint: [0.28, 0.28, 0.21],
     }, look.colours);
     for (const m of look.meshes) {
       // A photograph of the real street beats our drawing of it.
@@ -285,7 +286,7 @@ class MeshBuilder {
       const tone = C[m.mat] || [0.6, 0.6, 0.6];
       const colour = m.own ? tone : tone.map((v) => v * 0.6 + 0.29);
       const skin = m.mat === 'roof' ? 2
-        : look.brick && (m.mat === 'wall' || m.mat === 'soldier') ? 1 : 0;
+        : look.brick && ['wall', 'soldier', 'dressing'].includes(m.mat) ? 1 : 0;
       const flag = m.own ? -skin : skin ? skin + 2 : 2;
       const v = m.verts, at = (i) => [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
       for (let t = 0; t < m.tris.length; t += 3) {

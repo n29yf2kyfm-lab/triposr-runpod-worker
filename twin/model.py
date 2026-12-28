@@ -289,7 +289,9 @@ class Building:
         if not c.get("footprint"):
             traced = (polygon_area_m(self.traced_ring)
                       if self.traced_ring else None)
-            rect = ex.area() if ex else None
+            parts = [b for b in self.blocks if b is not ex
+                     and b.id.startswith("part")]
+            rect = (ex.area() + sum(b.area() for b in parts)) if ex else None
             off = (abs(traced - rect) / rect * 100
                    if traced and rect else None)
             src = "minimum-area rectangle fitted to the surveyed outline"
@@ -299,6 +301,18 @@ class Building:
                 off, src = None, ("worked out from the room sizes an energy "
                                   "assessor measured, "
                                   f"{self.survey.get('surveyed_on')}")
+            if parts:
+                src = ("the map outline, divided where the height survey "
+                       "steps up or down")
+                ask = (f"Is the main house {ex.width:.1f} m by "
+                       f"{ex.depth:.1f} m, with "
+                       + ", ".join(f"a {b.name.lower()} {b.width:.1f} m by "
+                                   f"{b.depth:.1f} m" for b in parts) + "?")
+            elif ex:
+                ask = (f"Does a {ex.width:.2f} m by {ex.depth:.2f} m "
+                       f"rectangle match the house?")
+            else:
+                ask = "Does the outline match the house?"
             asks.append({"what": "footprint",
                          "current": ({"width_m": ex.width, "depth_m": ex.depth,
                                       "area_m2": round(rect, 2)}
@@ -308,10 +322,7 @@ class Building:
                          "mismatch_pct": (round(off, 1)
                                           if off is not None else None),
                          "source": src,
-                         "question": (f"Does a {ex.width:.2f} m by "
-                                      f"{ex.depth:.2f} m rectangle match the "
-                                      f"house?" if ex else
-                                      "Does the outline match the house?")})
+                         "question": ask})
         ok = not asks
         return {
             "confirmed": ok,
@@ -834,16 +845,20 @@ def _apply_surveyed_rectangle(bld, blk, survey):
         f"sizes an energy assessor measured on site. The map outline is "
         f"{blk.width:.2f} x {blk.depth:.2f} m because it is traced round "
         f"the roof edge.")
-    # Move the ORIGIN to the new corner, so the block still starts at
-    # (0, 0) as every sheet and schedule assumes.
-    alon, alat = bld.to_lonlat(left, near)
+    move_origin(bld, left, near)
+    blk.width, blk.depth = w, d
+
+
+def move_origin(bld, x, y):
+    """Move the ORIGIN to (x, y), so the main block still starts at (0, 0)
+    as every sheet and schedule assumes. Blocks are left to the caller."""
+    alon, alat = bld.to_lonlat(x, y)
     ring = [bld.to_lonlat(*p) for p in bld.traced_ring]
     joined = [[bld.to_lonlat(*p) for p in r] for r in bld.attached]
     bld.anchor_lon, bld.anchor_lat = alon, alat
     bld.traced_ring = [list(bld.from_lonlat(*p)) for p in ring]
     bld.attached = [[[round(v, 3) for v in bld.from_lonlat(*p)] for p in r]
                     for r in joined]
-    blk.width, blk.depth = w, d
 
 
 # ------------------------------------------------- room geometry

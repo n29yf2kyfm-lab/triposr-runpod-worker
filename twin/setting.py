@@ -119,6 +119,11 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=(), look=None):
 
     look = look or {}
     slabs = look.get("front") == "slabs"
+    blocks = look.get("front") == "blocks"         # paved right across
+    # planting stands clear of a bay or a porch
+    out_m = 0.65 if (look.get("bay") not in (None, "no")
+                     or look.get("porch") == "enclosed") else 0.0
+    white_gates = look.get("side_gate") == "white" and gap > 1.6
     steps = look.get("side_steps") if slabs else None
     steps = {None: 0, "no": 0, "yes": -1}.get(steps) if not str(
         steps).isdigit() else int(steps)          # -1: as many as it takes
@@ -153,7 +158,8 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=(), look=None):
     lo, hi = min(inner, far), max(inner, far)
     g = {"roads": roads, "drive": [] if slabs else [quad(out_x, inner)],
          "paving": [], "lawns": [], "hedges": [], "shrubs": [],
-         "fences": [], "trees": [], "edge_y": edge_y, "steps": steps,
+         "fences": [], "trees": [], "gates": [], "edge_y": edge_y,
+         "steps": steps, "blocks": blocks,
          "slabs": slabs, "planters": look.get("planters") == "yes"}
     # the drive carries on beside the house to a gate
     gate_y = y0 + 1.2
@@ -161,8 +167,10 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=(), look=None):
         g["drive"].append([(min(out_x, wall), y0), (max(out_x, wall), y0),
                            (max(out_x, wall), gate_y),
                            (min(out_x, wall), gate_y)])
-    if not slabs:
-        g["lawns"].append(quad(lo + 0.05, hi - 0.05, y0 - bed))
+    if blocks:
+        g["drive"].append(quad(inner, far))
+    elif not slabs:
+        g["lawns"].append(quad(lo + 0.05, hi - 0.05, y0 - bed - out_m))
         a, b = sorted((inner, far))
         g["hedges"].append({"from": (a, edge_y(a) + hedge_y),
                             "to": (b, edge_y(b) + hedge_y),
@@ -177,7 +185,10 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=(), look=None):
     if joined:
         g["drive"].append(quad(2 * far - out_x, other))
         a, b = sorted((far, other))
-        g["lawns"].append(quad(a + 0.05, b, y0 - bed))
+    if joined and blocks:
+        g["drive"].append(quad(a, b))
+    elif joined:
+        g["lawns"].append(quad(a + 0.05, b, y0 - bed - out_m))
         g["hedges"].append({"from": (a, edge_y(a) + hedge_y),
                             "to": (b, edge_y(b) + hedge_y),
                             "height": 1.02, "thick": 0.55})
@@ -186,15 +197,19 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=(), look=None):
                                 "to": (far, edge_y(far) + 0.7),
                                 "height": 0.85, "thick": 0.42})
     n = max(2, int((hi - lo) / 0.75))
-    for i in range(0 if slabs else n):
+    for i in range(0 if slabs or blocks else n):
         x = lo + (hi - lo) * (i + 0.5) / n
-        g["shrubs"].append((round(x, 2), y0 - 0.42,
+        g["shrubs"].append((round(x, 2), y0 - 0.42 - out_m,
                             0.24 + 0.09 * math.sin(i * 2.4 + 1)))
     g["fences"] += [((out_x, y0 + 0.05 if steps else y0 - 0.2),
                      (out_x, y1 + 11.0)),
                     ((min(out_x, far), y1 + 11.0), (max(out_x, far),
                                                     y1 + 11.0))]
-    if not steps:
+    if white_gates and not steps:
+        a, b = sorted((out_x, wall))
+        g["gates"].append({"from": (a, gate_y), "to": (b, gate_y),
+                           "pier": "left" if free_left else "right"})
+    elif not steps:
         g["fences"].append(((out_x, gate_y), (wall, gate_y))
                            if free_left else ((wall, gate_y), (out_x, gate_y)))
     g["paving"].append([(x0, y1), (x1, y1), (x1, y1 + 2.7), (x0, y1 + 2.7)])

@@ -108,10 +108,11 @@ def fit(rect, points, ground):
     return best
 
 
-def apply(bld, surface):
+def apply(bld, surface, got=None):
     """Put the measured roof on a freshly built model. Returns the fit.
 
-    `surface` is the sourced {dsm, dtm} raster round the building.
+    `surface` is the sourced {dsm, dtm} raster round the building. `got`
+    is the main roof when parts.py has already found it.
     """
     blk = bld.existing()
     if blk is None or not surface:
@@ -138,7 +139,7 @@ def apply(bld, surface):
     ground = groundshape.front_level(bld, surface)
     if ground is None:
         return None
-    got = fit(rect, local(surface.value["dsm"], SLIDE_M), ground)
+    got = got or fit(rect, local(surface.value["dsm"], SLIDE_M), ground)
     if not got:
         bld.notes.append(
             "The height survey does not show a simple roof shape here, so "
@@ -164,7 +165,7 @@ def _meet_the_ridge(bld, blk, got):
     from room heights plus assumed floor and step thicknesses, so they
     give first, within what those rooms allow; then the pitch, within
     what a fit to 1 m cells can be out by."""
-    rise = bld.ridge_m() - bld.eaves_m()
+    rise = bld.ridge_m() - blk.storeys * blk.storey_height
     run = (rise / math.tan(math.radians(blk.roof["pitch_deg"]))
            if rise > 0 else 0.0)
     rooms = [f.get("height_m") for f in

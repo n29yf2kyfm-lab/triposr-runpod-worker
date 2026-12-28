@@ -256,7 +256,22 @@ def wall_quads(frame, base, top, holes):
     return out
 
 
-def shell(solid, holes=None):
+def upper_mat(look, edge):
+    """What the wall upstairs is made of on this side of the house."""
+    said = (look or {}).get("upper_walls")
+    return "upper" if said == "render" or (
+        said == "render_front" and edge == "front") else "wall"
+
+
+def _split(solid):
+    """Where upstairs begins, or None for a single storey."""
+    base = float(solid.get("base_m", 0.0))
+    sh = float(solid.get("storey_height") or 2.65)
+    return base + sh if float(solid.get("eaves_m", 3.0)) - base > 1.5 * sh \
+        else None
+
+
+def shell(solid, holes=None, look=None):
     """Walls and roof, exactly as measured: {verts, faces, top}."""
     holes = holes or {}
     rect = corners(solid["ring"])
@@ -271,10 +286,19 @@ def shell(solid, holes=None):
         faces.append((kind, list(range(k, k + len(poly)))))
     for edge in EDGES:
         fr = WallFrame(*wall_edge(rect, edge))
-        for q in wall_quads(fr, base, eaves, holes.get(edge, [])):
-            face("wall", q)
+        mat, cut = upper_mat(look, edge), _split(solid)
+        if mat == "wall" or cut is None:
+            for q in wall_quads(fr, base, eaves, holes.get(edge, [])):
+                face("wall", q)
+            continue
+        for kind, lo, hi in (("wall", base, cut), (mat, cut, eaves)):
+            here = [(a, b, max(lo, c), min(hi, d))
+                    for a, b, c, d in holes.get(edge, [])
+                    if c < hi - 1e-6 and d > lo + 1e-6]
+            for q in wall_quads(fr, lo, hi, here):
+                face(kind, q)
     for g in form["gables"]:
-        face("wall", g)
+        face(upper_mat(look, "gable") if _split(solid) else "wall", g)
     for p in form["planes"]:
         face("roof", p["poly"])
     return {"verts": verts, "faces": faces, "top": form["top"]}
@@ -307,12 +331,12 @@ def _bars(parts, fr, mat, s0, s1, z0, z1, wide, o0, o1):
         parts.add(mat, fr.box(a, b, c, d, o0, o1))
 
 
-def _reveal(parts, fr, s0, s1, z0, z1, deep):
+def _reveal(parts, fr, s0, s1, z0, z1, deep, mat="wall"):
     for q in ([(s0, z0, 0), (s0, z0, -deep), (s0, z1, -deep), (s0, z1, 0)],
               [(s1, z0, -deep), (s1, z0, 0), (s1, z1, 0), (s1, z1, -deep)],
               [(s0, z1, 0), (s0, z1, -deep), (s1, z1, -deep), (s1, z1, 0)],
               [(s0, z0, -deep), (s0, z0, 0), (s1, z0, 0), (s1, z0, -deep)]):
-        parts.add("wall", ([fr.at(*p) for p in q], [(0, 1, 2, 3)]))
+        parts.add(mat, ([fr.at(*p) for p in q], [(0, 1, 2, 3)]))
 
 
 def _room(parts, fr, s0, s1, z0, z1, deep=2.2):
@@ -349,24 +373,37 @@ def _curtains(parts, fr, s0, s1, z0, z1):
         parts.add("curtain", (v, f))
 
 
-def window(parts, fr, s0, s1, z0, z1, seed=0, look=None):
-    """A casement window with opening lights, sill and brick lintel."""
+def window(parts, fr, s0, s1, z0, z1, seed=0, look=None, room=True,
+           on="wall"):
+    """A casement window with opening lights, sill and brick lintel.
+
+    `on` is the wall it is in: there is no brick lintel to see in render,
+    unless the window has brick dressings all round."""
     look = look or {}
+    top = look.get("window_style") == "top_lights"
     middle = look.get("window_style") == "middle_vent"
     w, h = s1 - s0, z1 - z0
     back = -REVEAL_M
-    _reveal(parts, fr, s0, s1, z0, z1, REVEAL_M + 0.02)
+    dressed = room and on == "upper" and look.get(
+        "window_surround") == "quoins"
+    _reveal(parts, fr, s0, s1, z0, z1, REVEAL_M + 0.02,
+            "dressing" if dressed else on)
     _bars(parts, fr, "frame", s0, s1, z0, z1, 0.055, back - 0.07, back)
     lights = 1 if w < 0.8 else 2 if w < 1.55 else 3 if w < 2.5 else 4
     inner0, inner1 = s0 + 0.055, s1 - 0.055
+    if top:                              # one wide pane, or two with a rail
+        lights = 1 if w < 1.35 else 2 if w < 2.2 else 3
     step = (inner1 - inner0) / lights
+    ends = [inner0 + step * i for i in range(lights + 1)]
+    if top and lights == 2:              # a big fixed pane beside an opener
+        ends[1] = inner0 + (inner1 - inner0) * 0.66
     for i in range(1, lights):
-        m = inner0 + step * i
+        m = ends[i]
         parts.add("frame", fr.box(m - 0.03, m + 0.03, z0 + 0.05, z1 - 0.05,
                                   back - 0.07, back))
     for i in range(lights):
-        a = inner0 + step * i + (0.03 if i else 0.0)
-        b = inner0 + step * (i + 1) - (0.03 if i < lights - 1 else 0.0)
+        a = ends[i] + (0.03 if i else 0.0)
+        b = ends[i + 1] - (0.03 if i < lights - 1 else 0.0)
         lo, hi = z0 + 0.055, z1 - 0.055
         # Outer lights open and carry a top-hung vent; a middle one is
         # fixed. It is the commonest replacement-window pattern there is.
@@ -376,6 +413,9 @@ def window(parts, fr, s0, s1, z0, z1, seed=0, look=None):
         if middle and lights > 1:        # full-height sides, vent between
             vent = i == (0 if lights == 2 else 1)
             opens = not vent
+        if top:
+            vent = lights != 2 or i == 1
+            opens = lights == 2 and i == 1
         if vent:
             cut = hi - (max(0.32, 0.30 * h) if middle else
                         max(0.28, 0.26 * h))
@@ -393,7 +433,13 @@ def window(parts, fr, s0, s1, z0, z1, seed=0, look=None):
             parts.add("glass", ([fr.at(a, p, g + r), fr.at(b, p, g - r),
                                  fr.at(b, q, g - r * 0.4),
                                  fr.at(a, q, g + r * 0.6)], [(0, 1, 2, 3)]))
-    if look.get("sills") == "brick":     # bricks on end under a plastic cill
+    if dressed or look.get("sills") == "none":
+        if dressed:
+            from . import facade
+            facade.quoins(parts, fr, s0, s1, z0, z1)
+        parts.add("frame", fr.box(s0 - 0.03, s1 + 0.03, z0 - 0.045,
+                                  z0 + 0.004, back - 0.02, 0.05))
+    elif look.get("sills") == "brick":   # bricks on end under a plastic cill
         parts.add("frame", fr.box(s0 - 0.03, s1 + 0.03, z0 - 0.03, z0 + 0.004,
                                   back - 0.02, 0.05))
         parts.add("soldier", fr.box(s0 - 0.01, s1 + 0.01, z0 - 0.19,
@@ -401,10 +447,12 @@ def window(parts, fr, s0, s1, z0, z1, seed=0, look=None):
     else:
         parts.add("sill", fr.box(s0 - 0.05, s1 + 0.05, z0 - 0.07, z0 + 0.004,
                                  back - 0.02, 0.045))
-        parts.add("soldier", fr.box(max(0.0, s0 - 0.11),
-                                    min(fr.length, s1 + 0.11),
-                                    z1, z1 + 0.215, -0.02, 0.004))
-    _room(parts, fr, s0, s1, z0, z1)
+        if on == "wall":
+            parts.add("soldier", fr.box(max(0.0, s0 - 0.11),
+                                        min(fr.length, s1 + 0.11),
+                                        z1, z1 + 0.215, -0.02, 0.004))
+    if room:
+        _room(parts, fr, s0, s1, z0, z1)
     if look.get("curtains") == "nets":
         _nets(parts, fr, s0, s1, z0, z1)
     else:
@@ -428,6 +476,7 @@ def door(parts, fr, s0, s1, z0, z1, look=None):
     """A panelled front door with a glazed top, step and letter plate."""
     look = look or {}
     back = -REVEAL_M
+    fan = look.get("door_style") == "fanlight"
     _reveal(parts, fr, s0, s1, z0, z1, REVEAL_M + 0.02)
     _bars(parts, fr, "frame", s0, s1, z0, z1, 0.055, back - 0.07, back)
     a, b, lo, hi = s0 + 0.055, s1 - 0.055, z0 + 0.03, z1 - 0.055
@@ -439,15 +488,22 @@ def door(parts, fr, s0, s1, z0, z1, look=None):
     # Stiles run full height and the rails butt between them. Overlapping
     # them put two faces in one plane, which renders as black squares.
     low, bar0, bar1, up = lo + m * 1.5, mid - m * 0.6, mid + m * 0.6, hi - m
-    for q in ((a, a + m, lo, hi), (b - m, b, lo, hi),
-              (a + m, b - m, lo, low), (a + m, b - m, bar0, bar1),
-              (a + m, b - m, up, hi),
-              (c - m * 0.4, c + m * 0.4, low, bar0),
-              (c - m * 0.4, c + m * 0.4, bar1, up)):
+    for q in () if fan else (
+            (a, a + m, lo, hi), (b - m, b, lo, hi),
+            (a + m, b - m, lo, low), (a + m, b - m, bar0, bar1),
+            (a + m, b - m, up, hi),
+            (c - m * 0.4, c + m * 0.4, low, bar0),
+            (c - m * 0.4, c + m * 0.4, bar1, up)):
         parts.add("door", fr.box(*q, face - 0.044, face))
-    parts.add("door", fr.box(a + 0.01, b - 0.01, lo + 0.01, mid, face - 0.038,
-                             face - 0.012))
-    if look.get("door_style") == "panelled":
+    if fan:
+        from . import facade
+        facade.leaf_door(parts, fr, a, b, lo, hi, face)
+    else:
+        parts.add("door", fr.box(a + 0.01, b - 0.01, lo + 0.01, mid,
+                                 face - 0.038, face - 0.012))
+    if fan:
+        pass
+    elif look.get("door_style") == "panelled":
         parts.add("door", fr.box(a + 0.01, b - 0.01, mid, hi - 0.01,
                                  face - 0.038, face - 0.012))
         parts.add("obscure", fr.box(c - 0.07, c + 0.07, mid + 0.16, hi - 0.34,
@@ -457,10 +513,11 @@ def door(parts, fr, s0, s1, z0, z1, look=None):
                                     face - 0.03, face - 0.02))
     parts.add("metal", fr.box((a + b) / 2 - 0.13, (a + b) / 2 + 0.13,
                               mid - 0.022, mid + 0.022, face, face + 0.008))
-    parts.add("metal", fr.box(b - 0.075, b - 0.045, mid - 0.09, mid + 0.13,
-                              face, face + 0.01))
-    parts.add("metal", fr.box(b - 0.17, b - 0.055, mid + 0.005, mid + 0.025,
-                              face + 0.03, face + 0.05))
+    if not fan:
+        parts.add("metal", fr.box(b - 0.075, b - 0.045, mid - 0.09,
+                                  mid + 0.13, face, face + 0.01))
+        parts.add("metal", fr.box(b - 0.17, b - 0.055, mid + 0.005,
+                                  mid + 0.025, face + 0.03, face + 0.05))
     if look.get("porch") == "surround":
         # painted render round the door, under a flat concrete hood
         lo_s, hi_s = max(0.0, s0 - 0.27), min(fr.length, s1 + 0.27)
@@ -491,14 +548,52 @@ def _slab(p, q, down, out, thick):
                (2, 6, 7, 3), (3, 7, 4, 0)]
 
 
-def roof_edges(parts, solid, form, pipes=True):
-    """Fascias, soffits, gutters, bargeboards and downpipes."""
+def _open_runs(p, q, n, cover, z):
+    """The lengths of a roof edge that no other part of the house, as tall
+    as this or nearly, is built up against. [(s0, s1)] along p to q."""
+    L = math.hypot(q[0] - p[0], q[1] - p[1])
+    if L < 1e-6:
+        return []
+    u = ((q[0] - p[0]) / L, (q[1] - p[1]) / L)
+    axis = 0 if abs(u[0]) > 0.5 else 1
+    runs = [(0.0, L)]
+    for r in cover:
+        # just outside the wall line, whichever way the edge overhangs
+        at = p[1 - axis] + n[1 - axis] * 0.04
+        if r[4] < z - 0.6 or not r[1 - axis] - 0.35 < at < r[3 - axis] + 0.02:
+            continue
+        a, b = sorted(((r[axis] - p[axis]) * u[axis],
+                       (r[2 + axis] - p[axis]) * u[axis]))
+        runs = [(c, d) for s, e in runs for c, d in
+                ((s, min(e, a)), (max(s, b), e)) if d - c > 0.5]
+    return runs
+
+
+def _flat_edges(parts, rect, e, cover):
+    """Felt turned down over a white board, all round a flat roof."""
+    for edge in EDGES:
+        a, b = wall_edge(rect, edge)
+        fr = WallFrame(a, b)
+        for s0, s1 in _open_runs((*a, e), (*b, e), fr.n, cover, e):
+            s0 -= 0.10 if s0 < 0.01 else 0.0
+            s1 += 0.10 if s1 > fr.length - 0.01 else 0.0
+            parts.add("fascia", fr.box(s0, s1, e - 0.17, e - 0.01, 0.0, 0.10))
+            parts.add("felt", fr.box(s0, s1, e - 0.01, e + 0.06, -0.16, 0.13))
+
+
+def roof_edges(parts, solid, form, pipes=True, cover=()):
+    """Fascias, soffits, gutters, bargeboards and downpipes.
+
+    `cover`: (x0, y0, x1, y1, top) of the other parts of the house, so an
+    edge built up against gets no gutter and no pipe."""
     rect = corners(solid["ring"])
     if form["kind"] == "flat":
+        _flat_edges(parts, rect, form["top"], cover)
         return
     centre = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0)
     base = float(solid.get("base_m", 0.0))
     shared = set((solid.get("roof") or {}).get("joined") or ())
+    lengths = []
     for p, q in form["eaves"]:
         L = math.hypot(q[0] - p[0], q[1] - p[1])
         if L < 0.2:
@@ -507,6 +602,13 @@ def roof_edges(parts, solid, form, pipes=True):
         n = (u[1], -u[0])
         if ((p[0] - centre[0]) * n[0] + (p[1] - centre[1]) * n[1]) < 0:
             n = (-n[0], -n[1])
+        for s0, s1 in _open_runs(p, q, n, cover, p[2]) if cover \
+                else ((0.0, L),):
+            lengths.append((
+                tuple(p[k] + (q[k] - p[k]) * s0 / L for k in range(3)),
+                tuple(p[k] + (q[k] - p[k]) * s1 / L for k in range(3)),
+                s1 - s0, u, n))
+    for p, q, L, u, n in lengths:
         lo = p[2] - 0.17
         parts.add("fascia", _slab((p[0], p[1], p[2] - 0.012),
                                   (q[0], q[1], q[2] - 0.012), 0.16,
@@ -546,6 +648,13 @@ def roof_edges(parts, solid, form, pipes=True):
         axis = 0 if abs(n[1]) > 0.5 else 1
         if any(e in shared and abs(p[axis] - w) < 0.5 for e, w in at):
             s0 = L - s0
+        if cover:                    # nor in the angle with another part
+            def boxed(s):
+                x, y = (p[k] + u[k] * s + n[k] * 0.05 for k in (0, 1))
+                return any(r[0] - 0.4 < x < r[2] + 0.4
+                           and r[1] - 0.4 < y < r[3] + 0.4 for r in cover)
+            if boxed(s0) and not boxed(L - s0):
+                s0 = L - s0
         g = (p[0] + u[0] * s0 + n[0] * r, p[1] + u[1] * s0 + n[1] * r)
         back = deep + r - 0.05
         wall = (g[0] - n[0] * back, g[1] - n[1] * back)
@@ -577,7 +686,8 @@ def roof_edges(parts, solid, form, pipes=True):
                 [(0, 1, 2, 3)]))
 
 
-def chimney(parts, form, joined=(), ends=False, brick="wall"):
+def chimney(parts, form, joined=(), ends=False, brick="wall",
+            slopes=False):
     """One stack on the ridge: on the party wall of an attached house,
     where two homes share it, else near one end. INDICATIVE: nothing
     recorded says the house still has one."""
@@ -593,6 +703,19 @@ def chimney(parts, form, joined=(), ends=False, brick="wall"):
     if "right" in joined or "rear" in joined:
         at_end = q
     c = at_end or (p[0] + u[0] * L * 0.8, p[1] + u[1] * L * 0.8, p[2])
+    if slopes and at_end is not None:
+        # this home's own two stacks by the party wall, one each side
+        k = 1 if at_end is p else -1
+        plane = form["planes"][0]["poly"]
+        half = abs((c[0] - plane[0][0]) * u[1]) + abs(
+            (c[1] - plane[0][1]) * u[0])
+        fall = (c[2] - plane[0][2]) / (half or 1.0)
+        for d, off in (((u[1], -u[0]), 1.15), ((-u[1], u[0]), 1.15)):
+            _stack(parts, (c[0] + k * u[0] * 0.75 + d[0] * off,
+                           c[1] + k * u[1] * 0.75 + d[1] * off, c[2]),
+                   d, brick, down=fall * (off + 0.5) + 0.2,
+                   lead=(fall, fall * off))
+        return
     if ends:
         # a stack of its own for each home, at the end away from next door
         far = [e for e, k in ((p, 1), (q, -1))
@@ -606,7 +729,7 @@ def chimney(parts, form, joined=(), ends=False, brick="wall"):
     _stack(parts, c, u, brick)
 
 
-def _stack(parts, c, u, brick="wall"):
+def _stack(parts, c, u, brick="wall", down=1.0, lead=None):
     """One brick stack with two pots, astride the ridge at c."""
     p = c
     half_u, half_n = 0.45, 0.335
@@ -616,11 +739,29 @@ def _stack(parts, c, u, brick="wall"):
         f = WallFrame((c[0] - u[0] * hu, c[1] - u[1] * hu),
                       (c[0] + u[0] * hu, c[1] + u[1] * hu))
         parts.add(mat, f.box(0, 2 * hu, z0, z1, -hn, hn))
-    blockat(brick, half_u, half_n, p[2] - 1.0, top - 0.15)
+    blockat(brick, half_u, half_n, p[2] - down, top - 0.15)
     blockat(brick, half_u + 0.03, half_n + 0.03, top - 0.15, top - 0.075)
     blockat(brick, half_u + 0.055, half_n + 0.055, top - 0.075, top)
     blockat("mortar", half_u - 0.02, half_n - 0.02, top, top + 0.05)
-    blockat("lead", half_u + 0.012, half_n + 0.012, p[2] - 0.42, p[2] - 0.05)
+    if lead is None:
+        blockat("lead", half_u + 0.012, half_n + 0.012, p[2] - 0.42,
+                p[2] - 0.05)
+    else:                          # dressed down the slope it stands on
+        fall, drop = lead
+        a = (-u[1], u[0])
+        for k in (-1, 1):
+            at = (c[0] + a[0] * k * (half_n + 0.012),
+                  c[1] + a[1] * k * (half_n + 0.012))
+            v = [(at[0] + u[0] * h, at[1] + u[1] * h, c[2] - drop - fall * h
+                  + z) for h, z in ((-half_u, -0.03), (half_u, -0.03),
+                                    (half_u, 0.15), (-half_u, 0.15))]
+            parts.add("lead", (v, [(0, 1, 2, 3), (3, 2, 1, 0)]))
+        foot = (c[0] + u[0] * (half_u + 0.012), c[1] + u[1] * (half_u + 0.012))
+        low = c[2] - drop - fall * half_u
+        v = [(foot[0] + a[0] * w, foot[1] + a[1] * w, low + z) for w, z in (
+            (-half_n, -0.05), (half_n, -0.05), (half_n, 0.15),
+            (-half_n, 0.15))]
+        parts.add("lead", (v, [(0, 1, 2, 3), (3, 2, 1, 0)]))
     for k in (-0.21, 0.21):
         x, y = c[0] + u[0] * k, c[1] + u[1] * k
         parts.add("pot", tube([(x, y, top), (x, y, top + 0.05)], 0.125, 18))
@@ -630,7 +771,8 @@ def _stack(parts, c, u, brick="wall"):
                               0.118, 18))
 
 
-def details(solid, block, openings, *, pipes=True, stack=True, look=None):
+def details(solid, block, openings, *, pipes=True, stack=True, look=None,
+            cover=()):
     """Everything fixed to the shell. Returns (parts, holes)."""
     parts, holes = Parts(), {}
     rect = corners(solid["ring"])
@@ -646,11 +788,17 @@ def details(solid, block, openings, *, pipes=True, stack=True, look=None):
         holes.setdefault(edge, []).append((s0, s1, z0, z1))
         if o.get("kind") == "door":
             door(parts, fr, s0, s1, z0, z1, look)
+        elif o.get("kind") == "garage":
+            from . import facade
+            facade.garage(parts, fr, s0, s1, z0, z1)
         else:
-            window(parts, fr, s0, s1, z0, z1, seed=i, look=look)
-    roof_edges(parts, solid, form, pipes=pipes)
+            cut = _split(solid)
+            window(parts, fr, s0, s1, z0, z1, seed=i, look=look,
+                   on=upper_mat(look, edge) if cut and z1 > cut + 0.3
+                   else "wall")
+    roof_edges(parts, solid, form, pipes=pipes, cover=cover)
     if stack:
         chimney(parts, form, joined, (look or {}).get("chimney") == "ends",
                 "sooty" if (look or {}).get("chimney_brick") == "weathered"
-                else "wall")
+                else "wall", (look or {}).get("chimney") == "slopes")
     return parts.out(), holes

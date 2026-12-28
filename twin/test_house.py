@@ -948,6 +948,234 @@ class TestAPavedFront(unittest.TestCase):
             (0, 0, 6, 7), ["right"], b.setting)["slabs"])
 
 
+class TestNextDoorOnItsOwnOutline(unittest.TestCase):
+    """The map sometimes draws each half of a pair by itself. Read alone,
+    a semi came out detached, with windows in the party wall."""
+
+    def _find(self, others, homes, **facts):
+        reg = mock.Mock()
+        reg.street.return_value = sourced(
+            {"features": [feature(0, 0, 6.8, 7.94), *others]})
+        register = mock.Mock()
+        register.survey.return_value = sourced(dict(SURVEY, **facts))
+        return address.find("AB1 2CD", "9", reg, register, FakeIndex(
+            {101: (3.4, 4.0), **homes}))
+
+    def test_it_is_found_and_not_drawn_twice(self):
+        r = self._find([feature(6.8, 0, 13.6, 7.94, "way/3"),
+                        feature(20, 0, 27, 8, "way/4")],
+                       {102: (10.2, 4.0), 103: (23.0, 4.0)})
+        self.assertEqual(1, len(r.value["attached"]))
+        self.assertEqual(["way/3"], r.value["touching"])
+        self.assertEqual(["way/4"], [f["id"] for f in r.value["neighbours"]])
+        b = model.from_footprint(r.value["feature"], survey=SURVEY,
+                                 front_bearing=180.0,
+                                 attached=r.value["attached"])
+        self.assertEqual(["right"], b.party_edges)
+
+    def test_a_garage_against_the_wall_is_not_next_door(self):
+        r = self._find([feature(6.8, 0, 9.6, 5.5, "way/3")], {})
+        self.assertEqual([], r.value["attached"])
+
+    def test_touching_at_a_corner_is_not_a_shared_wall(self):
+        r = self._find([feature(6.8, 7, 13.6, 15, "way/3")],
+                       {102: (10.2, 11.0)})
+        self.assertEqual([], r.value["attached"])
+
+    def test_a_detached_house_has_nobody_attached(self):
+        r = self._find([feature(6.8, 0, 13.6, 7.94, "way/3")],
+                       {102: (10.2, 4.0)}, built_form="detached")
+        self.assertEqual([], r.value["attached"])
+
+
+def heights(b, top):
+    """A 1 m height survey of top(x, y), in the grid it really comes in."""
+    from twin.providers import uk  # noqa: F401  (puts osgb on the path)
+    import osgb
+    lat, lon = b.to_lonlat(3.0, 4.0)[::-1]
+    e0, n0 = osgb.latlon_to_easting_northing(lat, lon)
+    rnd, dsm, dtm = random.Random(4), [], []
+    for i in range(-24, 25):
+        for j in range(-24, 25):
+            e, n = round(e0) + i + 0.5, round(n0) + j + 0.5
+            la, lo = osgb.easting_northing_to_latlon(e, n)[:2]
+            x, y = b.from_lonlat(lo, la)
+            dsm.append((e, n, 100.0 + top(x, y) + rnd.gauss(0, 0.06)))
+            dtm.append((e, n, 100.0))
+    return sourced({"dsm": dsm, "dtm": dtm})
+
+
+class TestAHouseInParts(unittest.TestCase):
+    """One outline held a two-storey half of a pair, a flat-roofed side
+    extension and a kitchen across the back; all of it was drawn two
+    storeys high under one roof nobody had measured."""
+
+    def _house(self):
+        return model.from_footprint(
+            feature(0, 0, 7.6, 11.0), front_bearing=180.0,
+            survey=dict(SURVEY, extensions=1, floor_area_m2=88.0, floors=[
+                {"level": i, "area_m2": 31.0, "height_m": 2.45,
+                 "party_wall_m": 6.9, "exposed_wall_m": 15.9}
+                for i in (0, 1)]),
+            attached=[feature(-7.6, 0, 0, 11.0, "way/2")
+                      ["geometry"]["coordinates"][0]])
+
+    @staticmethod
+    def _top(x, y):
+        if -5.3 < x < 5.3 and -0.05 < y < 7.8:
+            return 5.0 + 0.62 * min(5.3 - abs(x), y + 0.05, 7.8 - y)
+        if 5.3 <= x < 7.6 and 0 < y < 4.0:
+            return 5.1
+        return 2.6 if abs(x) < 7.6 and 0 < y < 11.0 else 0.0
+
+    def _read(self):
+        from twin import parts
+        b = self._house()
+        self.assertEqual(["left"], b.party_edges)
+        s = heights(b, self._top)
+        roofshape.apply(b, s, parts.apply(b, s))
+        return b
+
+    def test_each_part_is_its_own_size_and_height(self):
+        b = self._read()
+        main, rest = b.existing(), b.blocks[1:]
+        self.assertEqual("hipped", main.roof["kind"])
+        self.assertAlmostEqual(5.0, main.width, delta=0.6)
+        self.assertAlmostEqual(7.3, main.depth, delta=0.6)
+        self.assertAlmostEqual(7.4, b.ridge_m(), delta=0.35)
+        up = [k for k in rest if k.storeys == 2]
+        self.assertEqual(1, len(up))
+        self.assertAlmostEqual(5.1, up[0].storey_height * 2, delta=0.2)
+        self.assertAlmostEqual(4.0, up[0].depth, delta=0.8)
+        self.assertAlmostEqual(main.width, up[0].x, delta=0.05)
+        low = [k for k in rest if k.storeys == 1]
+        self.assertTrue(low)
+        for k in low:
+            self.assertAlmostEqual(2.6, k.storey_height, delta=0.3)
+        self.assertEqual({"derived"}, {k.classification for k in rest})
+        self.assertTrue(any("parts from the heights" in n for n in b.notes))
+
+    def test_the_question_is_about_all_of_it(self):
+        ask = next(a for a in self._read().trust()["asks"]
+                   if a["what"] == "footprint")
+        self.assertIn("two-storey side part", ask["question"])
+        self.assertLess(ask["mismatch_pct"], 15.0)
+
+    def test_no_part_stands_in_another(self):
+        ks = self._read().blocks
+        for i, a in enumerate(ks):
+            for c in ks[i + 1:]:
+                wide = min(a.x + a.width, c.x + c.width) - max(a.x, c.x)
+                deep = min(a.y + a.depth, c.y + c.depth) - max(a.y, c.y)
+                self.assertFalse(wide > 0.02 and deep > 0.02, (a, c))
+
+    def test_a_plain_house_stays_one_block(self):
+        from twin import parts
+        b = semi()
+
+        def top(x, y):
+            if 0 < x < 13.6 and 0 < y < 7.94:
+                return 5.0 + 0.6 * min(y, 7.94 - y)
+            return 0.0
+        x0, y0 = b.traced_ring[0]
+        self.assertIsNone(parts.apply(
+            b, heights(b, lambda x, y: top(x - x0, y - y0))))
+        self.assertEqual(1, len(b.blocks))
+
+    def test_no_survey_changes_nothing(self):
+        from twin import parts
+        b = self._house()
+        self.assertIsNone(parts.apply(b, None))
+        self.assertEqual(1, len(b.blocks))
+
+    def test_a_gutter_does_not_run_into_the_extension(self):
+        b = self._read()
+        sc = blender.scene(design.massing(b), b)
+        side = next(k for k in b.blocks[1:] if k.storeys == 2)
+        for p in sc["blocks"][0]["parts"]:
+            if p["mat"] == "gutter":
+                self.assertFalse([v for v in p["verts"] if
+                                  side.x + 0.2 < v[0] < side.x + side.width
+                                  and 0.3 < v[1] < side.depth - 0.3])
+
+
+class TestTheFrontTheyDescribe(unittest.TestCase):
+    """A bay, a porch and garage under a lean-to, render over brick."""
+    LOOK = dict(bay="two_storey", porch="enclosed", garage="yes",
+                upper_walls="render_front", window_surround="quoins",
+                window_style="top_lights", door_style="fanlight",
+                chimney="slopes", roof_kind="hipped")
+
+    def _set(self, b=None, **kw):
+        from twin import commands
+        pj = commands.Project(b or semi())
+        pj.apply(commands.make("set_look", **kw))
+        return pj.current()
+
+    def _wide(self):
+        """A pair wide enough for a garage as well."""
+        return model.from_footprint(
+            feature(0, 0, 8.6, 7.94, levels=2),
+            front_bearing=180.0, attached=[
+                feature(8.6, 0, 17.2, 7.94)["geometry"]["coordinates"][0]])
+
+    def test_the_door_moves_out_to_the_porch(self):
+        b = self._set(self._wide(), **self.LOOK)
+        sc = blender.scene(design.massing(b), b)
+        doors = [o for o in sc["openings"] if o["kind"] == "door"]
+        self.assertEqual(1, len(doors))
+        self.assertLess(max(p[1] for p in doors[0]["quad"]), -0.5)
+        # nothing is left on the wall behind the bay or the porch
+        self.assertFalse([o for o in sc["openings"] if o["edge"] == "front"
+                          and o["kind"] == "window"
+                          and o["quad"][0][2] < 2.0])
+
+    def test_it_reaches_the_picture_and_the_screen(self):
+        b = self._set(self._wide(), **self.LOOK)
+        got = {m["mat"] for m in blender.screen_look(
+            design.massing(b), b)["meshes"] if m["own"]}
+        self.assertLessEqual({"upper", "dressing", "leanroof", "obscure"}, got)
+
+    def test_render_is_upstairs_at_the_front_and_nowhere_else(self):
+        b = self._set(upper_walls="render_front")
+        sh = blender.scene(design.massing(b), b)["blocks"][0]["shell"]
+        up = [sh["verts"][i] for k, f in sh["faces"] if k == "upper"
+              for i in f]
+        self.assertTrue(up)
+        self.assertEqual({0.0}, {round(v[1], 3) for v in up})
+        self.assertGreater(min(v[2] for v in up), 2.0)
+
+    def test_describing_it_never_changes_a_measurement(self):
+        b = self._wide()
+        before = b.as_dict()["measurements"]
+        after = self._set(b, **{k: v for k, v in self.LOOK.items()
+                                if k != "roof_kind"}).as_dict()
+        self.assertEqual(before, after["measurements"])
+
+    def test_a_house_with_no_room_for_it_still_renders(self):
+        small = model.from_footprint(feature(0, 0, 4.0, 7.0),
+                                     front_bearing=180.0)
+        b = self._set(small, **self.LOOK)
+        sc = blender.scene(design.massing(b), b)
+        self.assertEqual(1, len([o for o in sc["openings"]
+                                 if o["kind"] == "door"]))
+
+    def test_every_choice_the_app_offers_is_one_it_accepts(self):
+        import re
+        from twin import commands
+        with open(os.path.join(os.path.dirname(blender.__file__), "web",
+                               "twin.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        table = js[js.index("const LOOK = ["):]
+        table = table[:table.index("\n];")]
+        for key, vals in commands.SetLook.CHOICES.items():
+            row = re.search(rf"\['{key}', '[^']*', (.*?)\n  (?=\[)",
+                            table + "\n  [", re.S)
+            self.assertIsNotNone(row, key)
+            for v in re.findall(r"\['(\w+)', '", row.group(1)):
+                self.assertIn(v, vals, key)
+
+
 class TestTheSetting(unittest.TestCase):
     def test_the_road_and_neighbours_are_the_mapped_ones(self):
         b = semi()

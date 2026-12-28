@@ -355,6 +355,11 @@ WALL = brickwork("Wall", wall_rgb) if P["wall_is_masonry"] else \
     plain("Render", wall_rgb, 0.92, 60.0, 0.2, 0.004, 0.12)
 MAT = {
     "wall": WALL,
+    "upper": plain("Upper", tuple(P["upper_rgb"]), 0.92, 55.0, 0.2, 0.004,
+                   0.10),
+    "dressing": brickwork("Dressing", shade(tuple(P["brick_rgb"]), 1.1)),
+    "felt": plain("RoofFelt", (0.060, 0.062, 0.058), 0.95, 18.0, 0.15, 0.004,
+                  0.35),
     "soldier": brickwork("Soldier", shade(wall_rgb, 0.92), upright=True)
     if P["wall_is_masonry"] else WALL,
     "roof": shingles("RoofFar", roof_rgb),
@@ -380,10 +385,19 @@ MAT = {
     "sooty": brickwork("Sooty", (0.085, 0.074, 0.066)),
     "joint": plain("Joint", (0.060, 0.062, 0.034), 0.98, 40.0, vary=0.4),
 }
-TILE = by_rnd("Tile", [(0.0, shade(roof_rgb, 0.55)), (0.35, shade(roof_rgb, 0.9)),
-                       (0.8, shade(roof_rgb, 1.25)),
-                       (1.0, (roof_rgb[0] * 1.5, roof_rgb[1] * 1.55,
-                              roof_rgb[2] * 1.4))], 0.82, grain=45.0)
+
+
+def tiles_of(name, rgb):
+    return by_rnd(name, [(0.0, shade(rgb, 0.55)), (0.35, shade(rgb, 0.9)),
+                         (0.8, shade(rgb, 1.25)),
+                         (1.0, (rgb[0] * 1.5, rgb[1] * 1.55, rgb[2] * 1.4))],
+                  0.82, grain=45.0)
+
+
+TILE = tiles_of("Tile", roof_rgb)
+LEAN_TILE = tiles_of("LeanTile", (0.082, 0.043, 0.030))
+# On an old roof the ridge and hips have been bedded again in buff tiles.
+CAP = tiles_of("Cap", (0.25, 0.165, 0.085)) if P.get("roof_aged") else TILE
 LEAF = by_rnd("Leaf", [(0.0, (0.020, 0.045, 0.012)), (0.5, (0.050, 0.108, 0.022)),
                        (0.9, (0.095, 0.175, 0.038)), (1.0, (0.16, 0.22, 0.06))],
               0.5, translucent=0.32)
@@ -460,7 +474,7 @@ def lay_tiles(polys):
         big("tiles", V, F, TILE, R)
 
 
-def lay_rolled(polys):
+def lay_rolled(polys, mat=None):
     """Big interlocking concrete tiles: a roll and a trough to each, laid
     in straight lines up the roof, every course standing on the last."""
     V, F, R = [], [], []
@@ -518,7 +532,7 @@ def lay_rolled(polys):
                       for i in range(m - 1)]
                 k += 3 * m
     if V:
-        big("tiles", V, F, TILE, R)
+        big("tiles", V, F, mat or TILE, R)
 
 
 def lay_ridge(lines):
@@ -547,25 +561,43 @@ def lay_ridge(lines):
                   for j in range(m - 1)]
             k += 2 * m
     if V:
-        big("ridge", V, F, TILE, R, smooth=True)
+        big("ridge", V, F, CAP, R, smooth=True)
 
 
 def house(blk, near):
     v, faces = blk["shell"]["verts"], blk["shell"]["faces"]
     mesh("walls", v, [f for k, f in faces if k == "wall"], MAT["wall"], uvs=True)
+    up = [f for k, f in faces if k == "upper"]
+    if up:
+        mesh("upper", v, up, MAT["upper"])
+    more = blk["planes"][blk["measured"]:]
+    if more and not near:
+        for p in more:
+            mesh("roof", p["poly"], [tuple(range(len(p["poly"])))],
+                 MAT["roof"], uvs=True)
+    if blk["lean"]:
+        lay_rolled(blk["lean"], LEAN_TILE)
+        for p in blk["lean"]:
+            mesh("felt", p["poly"], [tuple(range(len(p["poly"])))],
+                 MAT["gutter"])
     roofs = [f for k, f in faces if k == "roof"]
     if near and blk["roof_kind"] != "flat":
         (lay_rolled if P.get("roof_rolled") else lay_tiles)(blk["planes"])
         lay_ridge(blk["ridges"])
         # felt under the tiles, so no daylight shows between them
         mesh("felt", v, roofs, MAT["gutter"])
+        for p in more:
+            mesh("felt", p["poly"], [tuple(range(len(p["poly"])))],
+                 MAT["gutter"])
+    elif blk["roof_kind"] == "flat":
+        mesh("roof", v, roofs, MAT["felt"])
     else:
         mesh("roof", v, roofs, MAT["roof"], uvs=True)
         if blk["ridges"]:
             lay_ridge(blk["ridges"])
     for part in blk["parts"]:
         mesh(part["mat"], part["verts"], part["faces"], MAT[part["mat"]],
-             uvs=part["mat"] in ("wall", "soldier", "sooty"),
+             uvs=part["mat"] in ("wall", "soldier", "sooty", "dressing"),
              smooth=part["mat"] in ("curtain", "pot"))
 
 
@@ -807,7 +839,8 @@ for road in G["roads"]:
                   (k + 3, k, k + 4, k + 7)]
         if V:
             mesh("kerb", on_ground(V), F, KERB)
-PAVER = brickwork("Paver", (0.15, 0.082, 0.062))
+PAVER = brickwork("Paver", (0.165, 0.108, 0.080) if G["blocks"]
+                  else (0.15, 0.082, 0.062))
 for poly in G["drive"]:
     flat_poly("drive", poly, 0.03, PAVER, uvs=True)
 for poly in G["paving"]:
@@ -829,6 +862,35 @@ for poly in G["paving"]:
                   (k + 7, k + 4, k, k + 3)]
     if V:
         mesh("flags", on_ground(V), F, SLAB)
+for gate in G["gates"]:                  # two flat white leaves and a pier
+    (ax, ay), (bx, by) = gate["from"], gate["to"]
+    wide = bx - ax
+    pier = 0.34
+    p0 = ax if gate["pier"] == "left" else bx - pier
+    g0 = ax + (pier if gate["pier"] == "left" else 0.0)
+    z0 = float(gz(np.array([(ax + bx) / 2]), np.array([ay]))[0])
+    half = (wide - pier) / 2
+
+    def block(name, x0, x1, y0, y1, lo, hi, mat, uvs=False):
+        v = [(x, y, z0 + z) for z in (lo, hi) for x, y in
+             ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+        mesh(name, v, [(4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5),
+                       (2, 3, 7, 6), (3, 0, 4, 7)], mat, uvs=uvs)
+    for i in (0, 1):
+        a = g0 + i * half + 0.012
+        b = a + half - 0.024
+        block("gate", a + 0.05, b - 0.05, ay - 0.015, ay + 0.015, 0.12, 1.90,
+              MAT["frame"])
+        for q in ((a, a + 0.05, 0.08, 1.95), (b - 0.05, b, 0.08, 1.95),
+                  (a, b, 0.08, 0.13), (a, b, 1.90, 1.95)):
+            block("gate", q[0], q[1], ay - 0.028, ay + 0.028, q[2], q[3],
+                  MAT["frame"])
+    block("latch", g0 + half - 0.03, g0 + half + 0.03, ay - 0.05, ay - 0.025,
+          1.02, 1.14, MAT["gutter"])
+    block("pier", p0, p0 + pier, ay - pier / 2, ay + pier / 2, -0.3, 1.88,
+          MAT["dressing"], True)
+    block("pier", p0 - 0.03, p0 + pier + 0.03, ay - pier / 2 - 0.03,
+          ay + pier / 2 + 0.03, 1.88, 1.95, MAT["sill"])
 for poly in G["lawns"]:
     lawn(poly, cam_xy)
 for h in G["hedges"]:

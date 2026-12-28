@@ -21,14 +21,22 @@ Typing a house number and postcode needs three things set up once:
 3. Blender 4.2 or newer on the PATH, for the Render button. Rendering is
    local and works with the network unplugged.
 
+A house that is really several (a two-storey half of a pair, a flat-roofed
+side extension, a kitchen across the back) is read in parts from the height
+survey by `parts.py`, each with its own size, height and roof, good to about
+half a metre. Next door counts as attached even when the map draws it as an
+outline of its own.
+
 What comes back measured: position, size, storeys, the slope of the ground
 and the roof's shape, pitch and height. What does not: window and door
 layout, brick, tiles, chimney and garden. No open source records those, so
 they are drawn as typical, listed under every picture, and set by eye in
 "Make it match the real house": bricks, tiles, sills, window openers,
 curtains, the door and what is round it, chimneys, a slabbed front, steps
-down the side and planters. `frontage.py` lays the slabs and steps on the
-surveyed ground; their sizes are ordinary ones, not measured ones. The
+down the side and planters, a bay, a glazed porch and garage under a tiled
+lean-to, render upstairs, brick-edged windows. `frontage.py` lays the slabs
+and steps on the surveyed ground and `facade.py` builds the bay, porch and
+garage; their sizes are ordinary ones, not measured ones. The
 choices are kept in `~/.twin/looks.json` on this machine (`remember.py`), so
 the same address opens looking right next time.
 
@@ -61,9 +69,9 @@ commercial use — see STAGE 0.
 
 ## Tests
 
-    python3 -m unittest twin.test_twin          # 48 offline
+    python3 -m unittest twin.test_twin          # 240 offline
     TWIN_LIVE=1 python3 -m unittest twin.test_twin.TestLive   # 6 live
-    python3 -m unittest twin.test_house         # 73 offline: address, roof, ground, render
+    python3 -m unittest twin.test_house         # 98 offline: address, parts, roof, ground, render
     node twin/e2e.js                            # 19 browser E2E
     node twin/e2e_twin.js                       # 55 browser E2E, the editor
     node twin/e2e_house.js                      # 16 browser E2E, address and render

@@ -29,6 +29,7 @@ from . import cache as cache_mod
 from . import address as address_mod
 from . import geodesy, licences, property as property_mod, remember
 from . import groundshape as groundshape_mod
+from . import parts as parts_mod
 from . import roofshape as roofshape_mod
 from . import setting as setting_mod
 from .provenance import Missing
@@ -329,7 +330,7 @@ def create_project():
     from . import commands as cmd_mod
     from . import model as model_mod
     body = request.get_json(silent=True) or {}
-    survey, attached, uprn = None, (), None
+    survey, attached, uprn, touching = None, (), None, ()
     if body.get("postcode") and body.get("number"):
         found = _house(str(body["postcode"]).strip().upper(),
                        str(body["number"]))
@@ -339,6 +340,7 @@ def create_project():
         lat, lon, feature = v["lat"], v["lon"], v["feature"]
         survey, attached = v["survey"], v["attached"]
         uprn = v.get("uprn") or (survey or {}).get("uprn")
+        touching = v.get("touching") or ()
         label = f"{body['number']}, {body['postcode']}"
     else:
         lat, lon = body.get("lat"), body.get("lon")
@@ -364,10 +366,14 @@ def create_project():
         survey=survey, attached=attached,
         front_bearing=model_mod.street_side(
             feature, roads, str(body.get("number") or "")))
-    bld.setting = setting_mod.from_map(
-        bld, roads, [f for f in near if f.get("id") != feature.get("id")])
     if lidar:
-        roofshape_mod.apply(bld, surface)
+        roofshape_mod.apply(bld, surface, parts_mod.apply(bld, surface))
+    # after the parts are found: that can move the corner everything on the
+    # street is measured from
+    bld.setting = setting_mod.from_map(
+        bld, roads, [f for f in near if f.get("id") != feature.get("id")
+                     and f.get("id") not in touching])
+    if lidar:
         groundshape_mod.apply(bld, surface)
     pj = cmd_mod.Project(bld)
     pj.house = remember.key(uprn, feature.get("id"))

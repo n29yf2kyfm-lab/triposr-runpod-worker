@@ -23,6 +23,7 @@ from .providers.epc import EPCRegister, house_key
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 NEAR_M = 12.0             # a UPRN point may sit just off the outline
 MAX_HOMES = 12            # beyond this it is flats, not a terrace
+MIN_SHARED_M = 2.5        # less of a shared wall than this is a corner touching
 
 
 def parse_query(text):
@@ -96,6 +97,45 @@ def split_homes(ring, points):
     return out
 
 
+def next_door(ring, others, frame, index, most):
+    """The homes built up against this one but drawn as outlines of their
+    own, longest shared wall first. A garage touching the house is not a
+    home: a neighbour has to have a property number inside it."""
+    def shared(other):
+        """Metres of our outline with the other one just beyond it."""
+        gj = {"type": "Polygon", "coordinates": [other]}
+        run = 0.0
+        for (ax, ay), (bx, by) in zip(ring, list(ring[1:]) + [ring[0]]):
+            L = math.hypot(bx - ax, by - ay)
+            if L < 0.5:
+                continue
+            nx, ny = (by - ay) / L, (ax - bx) / L
+            n = max(1, round(L / 0.25))
+            for side in (0.4, -0.4):
+                run += sum(geodesy.point_in_polygon(
+                    ax + (bx - ax) * (k + 0.5) / n + nx * side,
+                    ay + (by - ay) * (k + 0.5) / n + ny * side, gj)
+                    for k in range(n)) * L / n
+        return run
+    found = []
+    for f, other in others:
+        near = min(math.hypot(p[0] - q[0], p[1] - q[1])
+                   for p in ring for q in other)
+        if near > 30.0:
+            continue
+        run = shared(other)
+        if run < MIN_SHARED_M:
+            continue
+        lon = [p[0] for p in _outer(f["geometry"])]
+        lat = [p[1] for p in _outer(f["geometry"])]
+        if any(geodesy.point_in_polygon(lo, la, f["geometry"])
+               for _, la, lo in index.within(min(lon), min(lat),
+                                             max(lon), max(lat))):
+            found.append((run, f))
+    found.sort(key=lambda t: -t[0])
+    return [f for _, f in found[:most]]
+
+
 def find(postcode, number, reg, register=None, index=uprn_mod):
     """Sourced house, or Missing with what to do about it.
 
@@ -161,15 +201,30 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
         "geometry": {"type": "Polygon", "coordinates": [lonlat(rings[mine])]},
         "properties": dict(building.get("properties") or {})}
     attached = [lonlat(r) for i, r in enumerate(rings) if i != mine]
+    touching = []
+    if facts.get("built_form") != "detached":
+        touching = next_door(rings[mine], [
+            (f, [frame.to_m(*p[:2]) for p in _outer(f["geometry"])])
+            for f in feats[1:40]], frame, index,
+            2 if "terrace" in str(facts.get("built_form")) else 1)
+        # one side of a pair is taken already when the outline held both
+        touching = touching[:max(0, (2 if "terrace" in str(
+            facts.get("built_form")) else 1) - len(attached))]
+        attached += [lonlat([frame.to_m(*p[:2]) for p in
+                             _outer(f["geometry"])][:-1]) for f in touching]
     notes = []
-    if attached:
+    if touching:
+        notes.append("Next door is mapped as its own outline, hard against "
+                     "this one, so the wall between them is shared.")
+    if len(rings) > 1:
         notes.append(
             f"The map draws {len(rings)} homes as one building. This model "
             f"is this home only, cut at the party wall.")
     return Sourced(
         value={"feature": feature, "lat": lat, "lon": lon, "survey": facts,
                "attached": attached, "homes": len(rings), "notes": notes,
-               "neighbours": feats[1:40]},
+               "neighbours": [f for f in feats[1:40] if f not in touching],
+               "touching": [f.get("id") for f in touching]},
         provenance=survey.provenance, classification=CLASS_DERIVED)
 
 
