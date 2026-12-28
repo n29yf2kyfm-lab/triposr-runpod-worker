@@ -30,7 +30,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import List, Optional
 
-from . import geodesy
+from . import geodesy, house_mesh
 from .provenance import (CLASS_DERIVED, CLASS_ESTIMATED, CLASS_USER,
                          CLASS_VERIFIED, Provenance)
 
@@ -240,6 +240,12 @@ class Building:
     # assumption and must say that it did. This is the difference
     # between a render of a house and a render of THIS house.
     materials: dict = field(default_factory=dict)
+    # The energy assessor's own site survey of this home (providers/epc),
+    # the walls it shares, and the outlines it shares them with.
+    survey: Optional[dict] = None
+    party_edges: List[str] = field(default_factory=list)
+    attached: list = field(default_factory=list)       # rings, in metres
+    setting: Optional[dict] = None     # mapped street and neighbours
     # WHAT A PERSON HAS VOUCHED FOR. Two facts drive every quantity in
     # this model and neither is truly measured: the storey count (an OSM
     # tag, a LIDAR reading, or a guess) and the fitted rectangle (a best
@@ -265,6 +271,9 @@ class Building:
         if not c.get("storeys"):
             if ex is None:
                 src = "there is no surveyed block to confirm"
+            elif (self.survey or {}).get("storeys") == ex.storeys:
+                src = ("counted on site by an energy assessor, "
+                       f"{self.survey.get('surveyed_on')}")
             elif ex.classification == CLASS_VERIFIED:
                 src = "from the OpenStreetMap building:levels tag"
             elif ex.classification == CLASS_DERIVED:
@@ -388,7 +397,8 @@ class Building:
             if r.get("kind") == "gabled":
                 top = max(top, base + (span / 2) * t)
             elif r.get("kind") == "hipped":
-                top = max(top, base + (min(b.width, b.depth) / 2) * t)
+                top = max(top, base + t * house_mesh.hip_run(
+                    b.width, b.depth, r.get("joined")))
             elif r.get("kind") == "monopitch":
                 top = max(top, base + span * t)
             else:
@@ -453,14 +463,139 @@ class Building:
             "notes": self.notes,
             "confirmed": dict(self.confirmed or {}),
             "materials": dict(self.materials or {}),
+            "survey": self.survey,
+            "party_edges": list(self.party_edges),
+            "attached": self.attached,
         }
 
 
 # ------------------------------------------------------- construction
-def from_footprint(feature, *, lidar=None, address=None, storey_height=None):
+# Floor zone between storeys and the step up to the ground floor, neither
+# of which an energy survey records. Ordinary domestic construction.
+FLOOR_ZONE_M = 0.25
+GROUND_STEP_M = 0.15
+
+# What an energy survey's wall description says about the OUTSIDE of the
+# wall. A cavity wall is deliberately absent: its outer leaf is usually
+# brick, but the survey does not say so.
+_SURVEY_WALL = (("solid brick", "brick"), ("sandstone", "sandstone"),
+                ("limestone", "limestone"), ("granite", "stone"),
+                ("whinstone", "stone"))
+
+
+def survey_storey_height(survey):
+    """Floor-to-floor height from surveyed ceiling heights, or None."""
+    hs = [f.get("height_m") for f in (survey or {}).get("floors") or []]
+    if not hs or any(not h for h in hs):
+        return None
+    return round((sum(hs) + FLOOR_ZONE_M * (len(hs) - 1) + GROUND_STEP_M)
+                 / len(hs), 3)
+
+
+PARTY_HALF_M = 0.11       # this home's half of a one-brick party wall
+
+
+def surveyed_rectangle(survey):
+    """(frontage, depth) outside the walls from the assessor's figures,
+    or None when they do not describe a plain rectangle.
+
+    A map outline is traced from the air and follows the ROOF, so it
+    comes out larger than the house by the eaves. The survey was
+    measured in the rooms. Floor area, exposed wall and party wall are
+    three figures for two unknowns, so the third one CHECKS the answer:
+    a house with a bay or a rear wing fails it and keeps its outline.
+    """
+    s = survey or {}
+    if s.get("extensions") or s.get("measured") not in ("inside", "outside"):
+        return None
+    fl = [f for f in s.get("floors") or []]
+    if not fl or not fl[0].get("area_m2") or not fl[0].get("exposed_wall_m"):
+        return None
+    area, exposed = fl[0]["area_m2"], fl[0]["exposed_wall_m"]
+    party = fl[0].get("party_wall_m") or 0.0
+    form = s.get("built_form")
+    if form in ("semi-detached", "end-terrace") and party:
+        w, d, shared = (exposed - party) / 2.0, party, 1
+    elif form == "mid-terrace" and party:
+        w, d, shared = exposed / 2.0, party / 2.0, 2
+    elif form == "detached" and not party:
+        half = exposed / 2.0
+        disc = half * half - 4.0 * area
+        if disc < 0:
+            return None
+        d = (half + math.sqrt(disc)) / 2.0
+        w, shared = half - d, 0
+    else:
+        return None
+    if w <= 1.0 or d <= 1.0 or abs(w * d - area) / area > 0.04:
+        return None
+    if s["measured"] == "inside":
+        t = s.get("wall_thickness_m") or 0.3
+        w += (2 - shared) * t + shared * PARTY_HALF_M
+        d += 2.0 * t
+    return round(w, 3), round(d, 3)
+
+
+def street_side(feature, roads):
+    """Compass bearing from a building to the street it fronts, or None.
+
+    The nearest point of the nearest road, from the building's centre.
+    """
+    if not roads:
+        return None
+    lon, lat = geodesy.centroid(feature["geometry"])[:2]
+    f = geodesy.LocalFrame(lat, lon)
+    best = None
+    for r in roads:
+        pts = [f.to_m(p[0], p[1]) for p in r["line"]]
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            vx, vy = bx - ax, by - ay
+            L2 = vx * vx + vy * vy
+            t = 0.0 if not L2 else max(0.0, min(1.0, -(ax * vx + ay * vy) / L2))
+            px, py = ax + t * vx, ay + t * vy
+            dist = math.hypot(px, py)
+            if best is None or dist < best[0]:
+                best = (dist, px, py)
+    if best is None or not 1.0 < best[0] < 80.0:
+        return None
+    return math.degrees(math.atan2(best[1], best[2])) % 360.0
+
+
+def find_party_edges(bld, rings):
+    """Which walls of the existing block have somebody else's building
+    hard against them. `rings` are outlines in the building frame."""
+    b = bld.existing()
+    if b is None:
+        return []
+    x0, y0, x1, y1 = b.x, b.y, b.x + b.width, b.y + b.depth
+    out = []
+    for edge, (ax, ay), (bx, by), (nx, ny) in (
+            ("front", (x0, y0), (x1, y0), (0, -1)),
+            ("rear", (x0, y1), (x1, y1), (0, 1)),
+            ("left", (x0, y0), (x0, y1), (-1, 0)),
+            ("right", (x1, y0), (x1, y1), (1, 0))):
+        hit = 0
+        for t in (0.25, 0.5, 0.75):
+            px = ax + (bx - ax) * t + nx * 0.4
+            py = ay + (by - ay) * t + ny * 0.4
+            hit += any(geodesy.point_in_polygon(
+                px, py, {"type": "Polygon", "coordinates": [r]})
+                for r in rings)
+        if hit >= 2:
+            out.append(edge)
+    return out
+
+
+def from_footprint(feature, *, lidar=None, address=None, storey_height=None,
+                   survey=None, attached=(), front_bearing=None):
     """Build a twin from a REAL selected footprint. Nothing invented.
 
-    Storeys come from an OSM tag if there is one (verified), otherwise
+    `front_bearing` is the compass direction of the street (street_side).
+    With it, "front" means the wall facing the road; without it, the
+    short side, which is only the usual case.
+
+    Storeys come from an energy assessor's visit if there was one, then
+    from an OSM tag if there is one (verified), otherwise
     from the LIDAR height divided by a storey (derived, and said so),
     otherwise the model carries NO storey count and the caller must ask.
     The one thing this must never do is default quietly to two.
@@ -479,6 +614,15 @@ def from_footprint(feature, *, lidar=None, address=None, storey_height=None):
     if w > d:
         w, d = d, w
         ang += math.pi / 2
+    if front_bearing is not None:
+        # The front looks along local -y, i.e. at bearing + 180.
+        def off(k):
+            faces = -math.degrees(ang + k * math.pi / 2) + 180.0
+            return abs((faces - front_bearing + 180.0) % 360.0 - 180.0)
+        k = min(range(4), key=off)
+        ang += k * math.pi / 2
+        if k % 2:
+            w, d = d, w
     # BEARING IS THE COMPASS BEARING OF LOCAL +Y, WHICH IS DEPTH.
     # `ang` is the angle of the WIDTH axis, so taking 90 - ang gave the
     # bearing of the wrong side and rotated every model 90 degrees off
@@ -488,8 +632,16 @@ def from_footprint(feature, *, lidar=None, address=None, storey_height=None):
 
     props = feature.get("properties", {}) or {}
     storeys, storeys_class, note = None, None, ""
+    survey = survey or {}
+    if storey_height is None:
+        storey_height = survey_storey_height(survey)
     lv = props.get("levels")
-    if lv not in (None, ""):
+    if survey.get("storeys"):
+        storeys = int(survey["storeys"])
+        storeys_class = CLASS_VERIFIED
+        note = ("storeys counted on site by an energy assessor, "
+                f"{survey.get('surveyed_on')}")
+    elif lv not in (None, ""):
         try:
             storeys = max(1, int(float(str(lv).split()[0])))
             storeys_class = CLASS_VERIFIED
@@ -556,11 +708,30 @@ def from_footprint(feature, *, lidar=None, address=None, storey_height=None):
                    materials={k: props[k] for k in
                               ("wall_material", "wall_colour",
                                "roof_material", "roof_colour")
-                              if props.get(k)})
+                              if props.get(k)},
+                   survey=dict(survey) or None)
+    fitted_area = blk.area()
     bld.traced_ring = [list(bld.from_lonlat(p[0], p[1])) for p in ring_ll]
+    bld.attached = [[[round(v, 3) for v in bld.from_lonlat(p[0], p[1])]
+                     for p in r] for r in attached]
+    bld.party_edges = find_party_edges(bld, bld.attached)
+    if bld.party_edges:
+        # A shared roof runs through the party wall, so its ridge
+        # crosses that wall: along x when the wall is on the left or
+        # right, along y when it is front or rear.
+        sides = {"left", "right"} & set(bld.party_edges)
+        blk.roof["ridge_along"] = "x" if sides else "y"
+        blk.roof["joined"] = list(bld.party_edges)
+    _apply_surveyed_rectangle(bld, blk, survey)
+    if "wall_material" not in bld.materials:
+        said = str(survey.get("walls") or "").lower()
+        for phrase, material in _SURVEY_WALL:
+            if phrase in said:
+                bld.materials["wall_material"] = material
+                break
 
     traced = polygon_area_m(bld.traced_ring)
-    rect = blk.area()
+    rect = fitted_area
     if rect > 0 and abs(traced - rect) / rect > 0.06:
         bld.notes.append(
             f"The surveyed outline measures {traced:.1f} m2 but the "
@@ -571,6 +742,45 @@ def from_footprint(feature, *, lidar=None, address=None, storey_height=None):
     if storeys_class == CLASS_ESTIMATED:
         bld.notes.append(note)
     return bld
+
+
+def _apply_surveyed_rectangle(bld, blk, survey):
+    """Shrink a roof-traced rectangle onto the surveyed walls.
+
+    The party wall stays where it is, because it is the line two homes
+    share; every other side comes in evenly."""
+    dims = surveyed_rectangle(survey)
+    if not dims:
+        return
+    w, d = dims
+    party = set(bld.party_edges)
+    if party & {"front", "rear"}:
+        w, d = d, w                      # the shared wall runs along x
+    dw, dd = blk.width - w, blk.depth - d
+    if max(abs(dw), abs(dd)) > 1.2:
+        bld.notes.append(
+            f"The energy survey describes a {w:.2f} x {d:.2f} m house and "
+            f"the map outline is {blk.width:.2f} x {blk.depth:.2f} m. They "
+            f"are too far apart to be the same shape, so the map outline "
+            f"is kept: check one wall with a tape.")
+        return
+    left = 0.0 if "left" in party else dw if "right" in party else dw / 2.0
+    near = 0.0 if "front" in party else dd if "rear" in party else dd / 2.0
+    bld.notes.append(
+        f"Walls are {w:.2f} x {d:.2f} m outside, worked out from room "
+        f"sizes an energy assessor measured on site. The map outline is "
+        f"{blk.width:.2f} x {blk.depth:.2f} m because it is traced round "
+        f"the roof edge.")
+    # Move the ORIGIN to the new corner, so the block still starts at
+    # (0, 0) as every sheet and schedule assumes.
+    alon, alat = bld.to_lonlat(left, near)
+    ring = [bld.to_lonlat(*p) for p in bld.traced_ring]
+    joined = [[bld.to_lonlat(*p) for p in r] for r in bld.attached]
+    bld.anchor_lon, bld.anchor_lat = alon, alat
+    bld.traced_ring = [list(bld.from_lonlat(*p)) for p in ring]
+    bld.attached = [[[round(v, 3) for v in bld.from_lonlat(*p)] for p in r]
+                    for r in joined]
+    blk.width, blk.depth = w, d
 
 
 # ------------------------------------------------- room geometry

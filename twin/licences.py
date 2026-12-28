@@ -158,6 +158,21 @@ LICENCES = {
               "use restrictions (no unlawful or deceptive use). The output "
               "is an impression, never a survey, and leaves with the "
               "disclaimer burned into the pixels like every other."),
+    "epc-register": Licence(
+        key="epc-register", name="Energy Performance of Buildings register",
+        url="https://get-energy-performance-data.communities.gov.uk"
+            "/guidance/licensing-restrictions",
+        commercial=True,
+        attribution="Contains public sector information licensed under "
+                    "the Open Government Licence v3.0",
+        share_alike=False, redistribute=True, cache=True,
+        notes="SPLIT LICENCE. The survey fields and the UPRN are OGL. The "
+              "ADDRESS LINES and postcode are Ordnance Survey / Royal Mail "
+              "data, permitted only for energy-performance purposes, so "
+              "providers/epc.py compares them with what the user typed "
+              "and neither stores nor returns them. Selling a product on "
+              "that lookup should be cleared with OS first "
+              "(PricingLicensing@os.uk)."),
     "overpass-policy": Licence(
         key="overpass-policy", name="Overpass API instance policy (data ODbL)",
         url="https://dev.overpass-api.de/",

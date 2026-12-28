@@ -215,12 +215,14 @@ class MeshBuilder {
       }
       return;
     }
-    // gabled / hipped
+    // gabled / hipped. A side joined to the house next door has no hip.
+    const joined = new Set(roof.joined || []);
     const rise = (span / 2) * t, top = e + rise;
     if (alongX) {
       const my = (y0 + y1) / 2;
       const [rx0, rx1] = kind === 'hipped'
-        ? [x0 + (y1 - y0) / 2, x1 - (y1 - y0) / 2] : [x0, x1];
+        ? [joined.has('left') ? x0 : x0 + (y1 - y0) / 2,
+           joined.has('right') ? x1 : x1 - (y1 - y0) / 2] : [x0, x1];
       this.quad(P(x0, y0, e), P(x1, y0, e), P(rx1, my, top), P(rx0, my, top), rc);
       this.quad(P(x1, y1, e), P(x0, y1, e), P(rx0, my, top), P(rx1, my, top), rc);
       this.tri(P(x0, y1, e), P(x0, y0, e), P(rx0, my, top), rc);
@@ -228,7 +230,8 @@ class MeshBuilder {
     } else {
       const mx = (x0 + x1) / 2;
       const [ry0, ry1] = kind === 'hipped'
-        ? [y0 + (x1 - x0) / 2, y1 - (x1 - x0) / 2] : [y0, y1];
+        ? [joined.has('front') ? y0 : y0 + (x1 - x0) / 2,
+           joined.has('rear') ? y1 : y1 - (x1 - x0) / 2] : [y0, y1];
       this.quad(P(x0, y0, e), P(x0, y1, e), P(mx, ry1, top), P(mx, ry0, top), rc);
       this.quad(P(x1, y1, e), P(x1, y0, e), P(mx, ry0, top), P(mx, ry1, top), rc);
       this.tri(P(x0, y0, e), P(x1, y0, e), P(mx, ry0, top), rc);
@@ -530,7 +533,10 @@ export class Viewer3D {
   /* Sun direction for a real date, time and latitude — Stage 3 groundwork
    * for the shadow study. NOAA's low-precision algorithm, good to about
    * a degree, which is far inside what a massing study can justify. */
-  setSun(lat, lonDeg, date) {
+  /* bearingDeg is the compass bearing of the building's own +y. The model
+   * is drawn in the building's frame, not north-up, so a compass azimuth
+   * used raw lit the wrong walls by exactly that angle. */
+  setSun(lat, lonDeg, date, bearingDeg = 0) {
     const rad = Math.PI / 180;
     const start = Date.UTC(date.getUTCFullYear(), 0, 0);
     const day = (date.getTime() - start) / 86400000;
@@ -548,7 +554,8 @@ export class Viewer3D {
                           Math.tan(dec) * Math.cos(la) - Math.sin(la) * Math.cos(ha));
     // Below the horizon is night: keep a dim fill rather than a black model.
     const a = Math.max(alt, 0.08);
-    this.sun = [Math.sin(az) * Math.cos(a), Math.sin(a), -Math.cos(az) * Math.cos(a)];
+    const b = az - bearingDeg * rad;
+    this.sun = [Math.sin(b) * Math.cos(a), Math.sin(a), -Math.cos(b) * Math.cos(a)];
     this.render();
     return { altitude_deg: alt / rad, azimuth_deg: ((az / rad) + 360) % 360,
              above_horizon: alt > 0 };

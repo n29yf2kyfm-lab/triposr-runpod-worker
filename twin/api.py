@@ -22,7 +22,10 @@ import time
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import cache as cache_mod
+from . import address as address_mod
 from . import geodesy, licences, property as property_mod
+from . import roofshape as roofshape_mod
+from . import setting as setting_mod
 from .provenance import Missing
 from .providers import registry as registry_mod
 
@@ -157,8 +160,51 @@ def search():
         raise ValueError("q is required — a postcode, address or place name")
     if len(q) > 300:
         raise ValueError("q is too long")
-    return _out(_registry.geocode(q, country=request.args.get("country"),
-                                  limit=int(request.args.get("limit", 6))))
+    house_missing = None
+    asked = address_mod.parse_query(q)
+    if asked:
+        found = _house(*asked)
+        if found:
+            v = found.value
+            return jsonify({"available": True, "value": [{
+                # The user's own words back, not the register's address.
+                "label": q, "type": "house", "country_code": "GB",
+                "lat": v["lat"], "lon": v["lon"], "accuracy_m": 1.0,
+                "postcode": asked[0], "number": asked[1],
+                "note": "; ".join(v["notes"]) or None}],
+                "classification": found.classification,
+                "provenance": found.provenance.as_dict()})
+        house_missing = found.as_dict()
+        q = asked[0]                  # at least show the right street
+    res = _registry.geocode(q, country=request.args.get("country"),
+                            limit=int(request.args.get("limit", 6)))
+    if not house_missing:
+        return _out(res)
+    return jsonify(dict(res.as_dict(), house=house_missing))
+
+
+_houses = {}
+
+
+def _house(postcode, number):
+    """address.find, remembered: search and create both need it."""
+    key = (postcode, address_mod.house_key(number))
+    if key not in _houses:
+        found = address_mod.find(postcode, number, _registry)
+        if not found:
+            return found              # may be a network blip; ask again
+        _houses[key] = found
+    return _houses[key]
+
+
+def _surroundings(lat, lon):
+    """(roads, buildings) near a point. Optional: a house still builds
+    without them, it just does not know which side is the front."""
+    dlat, dlon = 0.0008, 0.0013
+    box = (lon - dlon, lat - dlat, lon + dlon, lat + dlat)
+    roads, near = _registry.roads(*box), _registry.buildings(*box)
+    return (roads.value if roads else [],
+            near.value["features"] if near else [])
 
 
 @app.get("/api/reverse")
@@ -260,18 +306,38 @@ def create_project():
     from . import commands as cmd_mod
     from . import model as model_mod
     body = request.get_json(silent=True) or {}
-    lat, lon = body.get("lat"), body.get("lon")
-    if lat is None or lon is None:
-        raise ValueError("lat and lon are required")
-    sel = property_mod.select_building(float(lat), float(lon), _registry)
-    if not sel:
-        return _out(sel)
-    addr = _registry.reverse(float(lat), float(lon))
-    lidar = _registry.elevation(float(lat), float(lon), country="GB")
+    survey, attached = None, ()
+    if body.get("postcode") and body.get("number"):
+        found = _house(str(body["postcode"]).strip().upper(),
+                       str(body["number"]))
+        if not found:
+            return _out(found)
+        v = found.value
+        lat, lon, feature = v["lat"], v["lon"], v["feature"]
+        survey, attached = v["survey"], v["attached"]
+        label = f"{body['number']}, {body['postcode']}"
+    else:
+        lat, lon = body.get("lat"), body.get("lon")
+        if lat is None or lon is None:
+            raise ValueError("lat and lon, or postcode and number, "
+                             "are required")
+        lat, lon = float(lat), float(lon)
+        sel = property_mod.select_building(lat, lon, _registry)
+        if not sel:
+            return _out(sel)
+        feature = sel.value
+        addr = _registry.reverse(lat, lon)
+        label = addr.value.get("label") if addr else None
+    lidar = _registry.elevation(lat, lon, country="GB")
+    roads, near = _surroundings(lat, lon)
     bld = model_mod.from_footprint(
-        sel.value,
-        lidar=(lidar.value if lidar else None),
-        address=(addr.value.get("label") if addr else None))
+        feature, lidar=(lidar.value if lidar else None), address=label,
+        survey=survey, attached=attached,
+        front_bearing=model_mod.street_side(feature, roads))
+    bld.setting = setting_mod.from_map(
+        bld, roads, [f for f in near if f.get("id") != feature.get("id")])
+    if lidar:
+        roofshape_mod.apply(bld, _registry.surface(lat, lon, country="GB"))
     pj = cmd_mod.Project(bld)
     _projects[pj.id] = pj
     return jsonify(_state(pj))

@@ -317,6 +317,9 @@ def massing(bld):
                      "pitch_deg": r.get("pitch_deg", 0.0),
                      "ridge_along": r.get("ridge_along", "y"),
                      "high_side": r.get("high_side", "min"),
+                     # Dropping this here is why no render ever had eaves.
+                     "overhang": r.get("overhang", 0.0),
+                     "joined": list(r.get("joined") or []),
                      "classification": r.get("classification", "estimated")},
         })
     return {"available": True, "solids": solids,

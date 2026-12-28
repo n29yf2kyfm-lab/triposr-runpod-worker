@@ -607,7 +607,7 @@ export function initTwinUI() {
     const a = project.building.anchor;
     const d = new Date(Date.UTC(2026, 5, 21,
                                 Math.floor($('sunTime').value), 0));
-    const s = viewer.setSun(a.lat, a.lon, d);
+    const s = viewer.setSun(a.lat, a.lon, d, a.bearing_deg);
     $('sunLabel').textContent =
       `21 Jun ${String(Math.floor($('sunTime').value)).padStart(2, '0')}:00 · ` +
       `sun ${s.altitude_deg.toFixed(0)}° alt ${s.azimuth_deg.toFixed(0)}° az` +

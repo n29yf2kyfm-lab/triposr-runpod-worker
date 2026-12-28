@@ -620,6 +620,11 @@ def _coverage_to_disk(wcs_url, coverage):
         print(f"coverage cache not written: {e}", file=sys.stderr)
 
 
+# HTTP status of the last coverage request that was not a 200, so a caller
+# can tell "busy, try later" (429) from "not covered".
+last_status = None
+
+
 def fetch_surface(bbox, wcs_url, cell_m=EA_CELL_M):
     """Fetch an elevation grid for a bounding box via WCS.
 
@@ -658,6 +663,8 @@ def fetch_surface(bbox, wcs_url, cell_m=EA_CELL_M):
                 return _decode_geotiff(r.content, bbox, cell_m)
             # 4xx is a real answer about this request — a bad bbox or an
             # expired coverage id — and repeating it will not change it.
+            global last_status
+            last_status = r.status_code
             if 400 <= r.status_code < 500:
                 print(f"WCS {wcs_url} returned {r.status_code}: "
                       f"{r.text[:200]}", file=sys.stderr)

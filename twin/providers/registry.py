@@ -84,11 +84,18 @@ class Registry:
     def buildings(self, west, south, east, north, country=None):
         return self._try("buildings", country, west, south, east, north)
 
+    def roads(self, west, south, east, north, country=None):
+        return self._try("roads", country, west, south, east, north)
+
     def parcel(self, lat, lon, country=None):
         return self._try("parcel", country, lat, lon)
 
     def elevation(self, lat, lon, country=None):
         return self._try("elevation", country, lat, lon)
+
+    def surface(self, lat, lon, country=None):
+        """The raw height points round a building, for its roof shape."""
+        return self._try("surface", country, lat, lon)
 
     def planning(self, lat, lon, country=None):
         return self._try("planning", country, lat, lon)

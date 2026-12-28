@@ -136,8 +136,14 @@ def roof_z(blk, x, y):
     dx = min(x - x0, x1 - x)
     dy = min(y - y0, y1 - y)
     if kind == "hipped":
-        # The straight skeleton of a rectangle: orientation-free.
-        return top + max(0.0, min(dx, dy)) * t
+        # The straight skeleton of a rectangle: orientation-free. An
+        # edge joined to the house next door sheds no water, so the roof
+        # does not fall towards it.
+        joined = set(spec.get("joined") or ())
+        falls = [v for side, v in (("left", x - x0), ("right", x1 - x),
+                                   ("front", y - y0), ("rear", y1 - y))
+                 if side not in joined]
+        return top + max(0.0, min(falls or [0.0])) * t
     # THE MODEL SAYS WHICH WAY THE ROOF RUNS, AND THE MODEL WINS.
     # Extend sets ridge_along on every extension it makes and the 3D
     # honours it; the first version of this function guessed from the

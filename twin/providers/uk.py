@@ -140,7 +140,20 @@ class UKProvider(Provider):
         }], prov, CLASS_VERIFIED)
 
     # -- the layer that makes UK properties measurable -------------------
-    def elevation(self, lat: float, lon: float):
+    def surface(self, lat: float, lon: float):
+        """The raw 1 m raster round a point: {dsm, dtm} as [E, N, z]."""
+        got = self._raster(lat, lon)
+        if isinstance(got, Missing):
+            return got
+        return sourced(got[0], Provenance(
+            source_provider=self.name,
+            source_dataset="National LIDAR Programme DSM + DTM",
+            source_identifier=f"EPSG:27700/{got[1]:.0f},{got[2]:.0f}",
+            licence=OGL, accuracy_m=0.15, confidence=0.9,
+            processing_method="as published"), CLASS_VERIFIED)
+
+    def _raster(self, lat: float, lon: float):
+        """({dsm, dtm}, easting, northing) or Missing."""
         try:
             import osgb
             import roof as roofmod
@@ -178,6 +191,16 @@ class UKProvider(Provider):
             except Exception as ex:
                 return transport_missing(self.name, "elevation", ex)
             if not dsm or not dtm:
+                # A refusal is not an absence. "No coverage" here told
+                # people their house was not in England when the service
+                # was only turning callers away for a while.
+                if getattr(roofmod, "last_status", None) in (429, 503):
+                    return Missing(
+                        "the national height survey is busy",
+                        asked=(self.name,),
+                        detail="It is limiting requests at the moment. "
+                               "Open this house again later and the roof "
+                               "will be measured.")
                 return Missing(
                     "no LIDAR coverage at this point",
                     asked=(self.name,),
@@ -189,7 +212,13 @@ class UKProvider(Provider):
                    "dtm": [[round(p[0], 1), round(p[1], 1), round(p[2], 2)]
                            for p in dtm]}
             self.cache.put(key, self.name, OGL, hit, ttl=365 * 86400)
+        return hit, e, n
 
+    def elevation(self, lat: float, lon: float):
+        got = self._raster(lat, lon)
+        if isinstance(got, Missing):
+            return got
+        hit, e, n = got
         import statistics
 
         def _sample(points, k=5):

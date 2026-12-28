@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 import requests
 
@@ -81,7 +82,11 @@ class OverpassProvider(Provider):
         order = ([self._live_mirror] if self._live_mirror else []) + \
                 [m for m in MIRRORS if m != self._live_mirror]
         last = None
-        for mirror in order:
+        # The public mirrors drop connections under load and are fine a
+        # second later, so go round twice before calling it a failure.
+        for i, mirror in enumerate(order * 2):
+            if i == len(order):
+                time.sleep(1.5)
             try:
                 self.cache.throttle(self.name, MIN_INTERVAL)
                 r = self.session.post(mirror, data={"data": query},
@@ -118,6 +123,34 @@ class OverpassProvider(Provider):
         if ring[0] != ring[-1]:
             ring.append(ring[0])
         return ring
+
+    def roads(self, west, south, east, north):
+        """[{name, kind, line: [[lon, lat], ...]}]: the streets a house
+        could front. Footpaths and service alleys are left out, because
+        a house backing onto an alley does not face it."""
+        if (east - west) * (north - south) > 0.0025:
+            return Missing("area too large for a road query",
+                           asked=(self.name,))
+        q = (f'[out:json][timeout:45];way["highway"~"^(residential|'
+             f'unclassified|tertiary|secondary|primary|trunk|'
+             f'living_street|pedestrian)$"]'
+             f'({south},{west},{north},{east});out tags geom;')
+        try:
+            data, cached = self._post(q)
+        except Exception as e:
+            return transport_missing(self.name, "roads", e)
+        out = [{"name": (el.get("tags") or {}).get("name"),
+                "kind": (el.get("tags") or {}).get("highway"),
+                "line": [[p["lon"], p["lat"]] for p in el["geometry"]]}
+               for el in data.get("elements", []) if el.get("geometry")]
+        if not out:
+            return Missing("no street is mapped here", asked=(self.name,))
+        return sourced(out, Provenance(
+            source_provider=self.name, source_dataset="openstreetmap",
+            source_identifier=f"bbox/{west:.5f},{south:.5f}",
+            licence=LICENCE, accuracy_m=FOOTPRINT_ACCURACY_M,
+            confidence=0.8,
+            processing_method="Overpass highway query"), CLASS_VERIFIED)
 
     def buildings(self, west, south, east, north):
         if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
