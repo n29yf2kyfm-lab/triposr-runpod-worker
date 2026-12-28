@@ -5,6 +5,28 @@ Worldwide, source-traceable property data with its own map engine.
     pip install flask requests pillow numpy
     python3 -m twin.api          # http://127.0.0.1:8000
 
+### Address to house
+
+Typing a house number and postcode needs three things set up once:
+
+1. A free key from get-energy-performance-data.communities.gov.uk, in the
+   environment as `BUILDING_EPC_API_KEY`. The register's measured room sizes
+   are open data; its address lines are not, so they are compared and never
+   stored or shown. Clear that use with Ordnance Survey before selling it.
+2. The address-point index, from OS Open UPRN (a large download):
+
+       python3 -m twin.uprn build --download --near 52.48,-1.90 --km 40
+
+   Leave out `--near` and `--km` for the whole of Great Britain.
+3. Blender 4.2 or newer on the PATH, for the Render button. Rendering is
+   local and works with the network unplugged.
+
+What comes back measured: position, size, storeys and the roof's shape,
+pitch and height. What does not: window and door layout, brick, tiles,
+chimney and garden. No open source records those, so they are drawn as
+typical, listed under every picture, and set by eye in "Make it match the
+real house".
+
 ## What is real here
 
 Every real-world value carries a `Provenance` record (provider, dataset,
@@ -24,7 +46,9 @@ coloured accordingly on screen; the four never look alike.
 | postcodes.io | UK postcode -> centroid | OGL v3.0 |
 | Nominatim (OSM) | worldwide geocoding | ODbL data / endpoint policy |
 | Overpass (OSM) | worldwide building footprints | ODbL data / endpoint policy |
-| EA National LIDAR | England elevation, 1 m DSM/DTM | OGL v3.0 |
+| EA National LIDAR | England elevation, 1 m DSM/DTM; read from the open copy converted by Rebalance Earth on Source Cooperative, then from the EA service | OGL v3.0 |
+| EPC register | rooms measured on site, storeys, age, wall type | OGL v3.0 (address lines excluded) |
+| OS Open UPRN | position of every address | OGL v3.0 |
 
 `licences.check()` refuses a use the terms do not grant. Esri World
 Imagery is in the registry precisely so it can be refused for export and
@@ -34,7 +58,10 @@ commercial use — see STAGE 0.
 
     python3 -m unittest twin.test_twin          # 48 offline
     TWIN_LIVE=1 python3 -m unittest twin.test_twin.TestLive   # 6 live
+    python3 -m unittest twin.test_house         # 67 offline: address, roof, render
     node twin/e2e.js                            # 19 browser E2E
+    node twin/e2e_twin.js                       # 55 browser E2E, the editor
+    node twin/e2e_house.js                      # 14 browser E2E, address and render
 
 ## Imagery
 
