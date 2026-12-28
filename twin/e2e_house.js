@@ -9,7 +9,7 @@
  */
 const { chromium } = require('playwright');
 const BASE = process.env.TWIN_BASE || 'http://127.0.0.1:8000';
-const HOUSE = { lat: 52.5068272, lon: -2.0534169 };
+const HOUSE = { lat: 52.485590875, lon: -1.8474998 };
 let pass = 0, total = 0;
 function check(name, ok, detail) {
   total += 1; pass += ok ? 1 : 0;
@@ -59,6 +59,34 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     return before === [v.yaw, v.pitch, v.dist, v.vertices].join();
   });
   check('capturing for the picture check leaves the view as it was', kept);
+
+  // What no record says, somebody looking at the house can.
+  const row = (k) => page.evaluate((name) => {
+    const s = document.querySelector(`[data-look="${name}"]`);
+    return { value: s.value, guess: /guess/.test(s.parentNode.textContent) };
+  }, k);
+  const wall = await row('wall_material');
+  check('a brick colour nobody has seen is marked as a guess', wall.guess,
+        JSON.stringify(wall));
+  const pick = async (k, v) => {
+    await Promise.all([
+      page.waitForResponse((r) => /\/command$/.test(r.url()),
+                           { timeout: 8000 }),
+      page.selectOption(`[data-look="${k}"]`, v)]);
+    await page.waitForFunction(([name, want]) => {
+      const s = document.querySelector(`[data-look="${name}"]`);
+      return s && s.value === want && !/guess/.test(s.parentNode.textContent);
+    }, [k, v], { timeout: 8000 }).catch(() => {});
+    return row(k);
+  };
+  const render = await pick('wall_material', 'render');
+  check('choosing it sticks, and it is no longer a guess',
+        render.value === 'render' && !render.guess, JSON.stringify(render));
+  const hip = await pick('roof_kind', 'hipped');
+  const kind = await page.evaluate(
+    () => window.__twinUI.project.building.blocks[0].roof.kind);
+  check('a hipped roof stays hipped', hip.value === 'hipped'
+        && kind === 'hipped' && !hip.guess, `${kind} ${JSON.stringify(hip)}`);
 
   let sent = null, polls = 0, reply = { available: true, state: 'running' };
   await page.route('**/api/project/*/render', (r) => {

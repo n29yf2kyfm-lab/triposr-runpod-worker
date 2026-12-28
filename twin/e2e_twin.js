@@ -69,7 +69,11 @@ const check = (name, cond, detail = '') =>
         before.footprint_m2 > 20 && before.footprint_m2 < 400,
         `${before.footprint_m2} m2`);
   check('and it reports a floor area and a ridge height',
-        before.gia_m2 > 0 && before.ridge_height_m > before.eaves_height_m,
+        // The roof is measured now, and a flat one has no ridge above it.
+        before.gia_m2 > 0 && (await page.evaluate(
+          () => window.__twinUI.project.building.blocks[0].roof.kind) === 'flat'
+          ? before.ridge_height_m === before.eaves_height_m
+          : before.ridge_height_m > before.eaves_height_m),
         JSON.stringify(before));
 
   // 7: 3D exists and has real geometry (Stage 3).

@@ -26,7 +26,7 @@ MAX_HOMES = 12            # beyond this it is flats, not a terrace
 
 
 def parse_query(text):
-    """("B69 1SU", "9") from "9 Fairway Avenue, b691su"; None if the
+    """("AB1 2CD", "9") from "9 High Street, ab12cd"; None if the
     text is not a UK address with both halves."""
     m = POSTCODE.search(text or "")
     if not m:

@@ -4,8 +4,8 @@ Every address in Great Britain has a UPRN, and Ordnance Survey gives the
 position of every one of them away under the Open Government Licence as
 OS Open UPRN. The file holds numbers and coordinates and NO addresses,
 which is exactly why it is open. The EPC register supplies the other half
-(address -> UPRN, see providers/epc.py); together they turn "9 Fairway
-Avenue, B69 1SU" into the one building that is number 9.
+(address -> UPRN, see providers/epc.py); together they turn "9 High
+Street, AB1 2CD" into the one building that is number 9.
 
 It is a local index rather than an API on purpose: there is no key, no
 rate limit, and it keeps working with the network unplugged.

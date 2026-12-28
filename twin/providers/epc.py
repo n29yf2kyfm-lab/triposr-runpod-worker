@@ -44,7 +44,7 @@ AGE_BAND = {"A": "before 1900", "B": "1900-1929", "C": "1930-1949",
 
 
 def house_key(text):
-    """"9, Fairway Avenue" -> "9"; "12 A High St" -> "12A"; a named house
+    """"9, High Street" -> "9"; "12 A High St" -> "12A"; a named house
     -> its name. None for a flat, whose building holds several homes."""
     t = str(text or "").strip().upper()
     if re.match(r"^(FLAT|APARTMENT|APT|UNIT|ROOM)\b", t):

@@ -314,7 +314,7 @@ function drawLook() {
       + '</select></div>';
   }).join('');
   for (const s of $('look').querySelectorAll('select')) {
-    s.onchange = () => send({
+    s.onchange = () => applyCommand({
       kind: 'set_look',
       [s.dataset.look]: s.dataset.look === 'pitch_deg' ? +s.value : s.value });
   }
