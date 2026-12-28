@@ -19,11 +19,13 @@ import datetime
 import json
 import math
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from flask import Flask, Response, jsonify, request, send_from_directory
+from flask import (Flask, Response, jsonify, request, send_file,
+                   send_from_directory)
 
 from . import cache as cache_mod
 from . import address as address_mod
@@ -31,7 +33,9 @@ from . import geodesy, licences, property as property_mod, remember
 from . import groundshape as groundshape_mod
 from . import parts as parts_mod
 from . import roofshape as roofshape_mod
+from . import routes as routes_mod
 from . import setting as setting_mod
+from . import streetmap as streetmap_mod
 from .provenance import Missing
 from .providers import registry as registry_mod
 
@@ -997,6 +1001,100 @@ def tiles(source, z, x, y):
     return resp
 
 
+# -- the street map under everything -----------------------------------
+@app.get("/api/streetmap")
+def streetmap():
+    """Which free street maps there are: a file here, and OpenFreeMap."""
+    here = streetmap_mod.local()
+    return jsonify({
+        "available": True,
+        "local": here and {
+            "url": f"/api/streetmap/file/{here['name']}",
+            "bounds": here["bounds"], "as_of": here["as_of"],
+            "attribution": streetmap_mod.LOCAL_CREDIT},
+        "online": {"url": streetmap_mod.HERE + "/style.json",
+                   "attribution": streetmap_mod.ONLINE_CREDIT},
+        "note": "A picture to find your way by. Nothing is measured off it."})
+
+
+@app.get("/api/streetmap/file/<name>")
+def streetmap_file(name):
+    """The map file, a slice at a time: MapLibre asks for byte ranges."""
+    here = streetmap_mod.local()
+    if not here or here["name"] != name:
+        return Response(b"", status=404)
+    return send_file(here["path"], mimetype="application/octet-stream",
+                     conditional=True, max_age=3600)
+
+
+@app.get("/api/streetmap/online/<path:what>")
+def streetmap_online(what):
+    """OpenFreeMap, asked for by this server so the page talks to no one else.
+    The browser may keep a square; this server does not."""
+    import requests as _rq
+    part = what.split("/")
+    try:
+        if what == "style.json":
+            return jsonify(streetmap_mod.online_style())
+        if what.startswith("sprite") and len(part) == 1:
+            got = streetmap_mod.online_sprite(what[len("sprite"):])
+        elif len(part) == 4 and all(p.isdigit() and len(p) < 9
+                                    for p in part[1:]):
+            got = streetmap_mod.online_tile(part[0], *map(int, part[1:]))
+        else:
+            raise ValueError("no such map file")
+    except _rq.RequestException:
+        return Response(b"", status=502)
+    resp = Response(got[0], mimetype=got[1])
+    resp.headers["Cache-Control"] = "public, max-age=604800"
+    return resp
+
+
+# -- driving there -----------------------------------------------------
+def _place(text):
+    """(lat, lon, label) for what somebody typed at one end of a journey."""
+    text = (text or "").strip()
+    if not text or len(text) > 300:
+        raise ValueError("from and to are each a postcode, address or place")
+    m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", text)
+    if m:
+        lat, lon = float(m.group(1)), float(m.group(2))
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError(f"{text} is not a place on Earth")
+        return lat, lon, "the spot on the map"
+    asked = address_mod.parse_query(text)
+    if asked:
+        found = _house(*asked)
+        if found:
+            return found.value["lat"], found.value["lon"], text
+        text = asked[0]                     # the street will do for driving
+    got = _registry.geocode(text, country="GB", limit=1)
+    if not got or not got.value:
+        return Missing(reason=f"could not find {text}",
+                       asked=getattr(got, "asked", ()),
+                       detail=getattr(got, "detail", None))
+    hit = got.value[0]
+    return hit["lat"], hit["lon"], hit.get("label") or text
+
+
+@app.get("/api/route")
+def route():
+    """Distance, clear-road time and turns between two places, planned here."""
+    ends = []
+    for name in ("from", "to"):
+        got = _place(request.args.get(name))
+        if isinstance(got, Missing):
+            return _out(got)
+        ends.append(got)
+    got = routes_mod.plan(ends[0][:2], ends[1][:2])
+    if isinstance(got, Missing):
+        return _out(got)
+    return jsonify({"available": True,
+                    "value": dict(got, start=ends[0][2], end=ends[1][2]),
+                    "note": routes_mod.NO_TRAFFIC,
+                    "attribution": routes_mod.CREDIT})
+
+
 # -- tiles: a licence gate, not a proxy --------------------------------
 @app.get("/api/basemap")
 def basemap():
@@ -1019,9 +1117,9 @@ def basemap():
     return jsonify({
         "available": True,
         "sources": out,
-        "note": "No raster basemap is bundled. Vector building footprints "
-                "come from OpenStreetMap under ODbL and are drawn by our "
-                "own renderer, which needs no tile licence.",
+        "note": "No raster basemap is bundled. The street map is vector "
+                "OpenStreetMap data under ODbL (see /api/streetmap), and "
+                "building footprints are drawn by our own renderer.",
     })
 
 
@@ -1046,6 +1144,11 @@ def static_file(name):
 
 
 def main():
+    import signal
+    import sys
+    # Leave properly when told to stop, so the route planner this started
+    # is stopped with it instead of being left running.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     port = int(os.environ.get("TWIN_PORT", "8000"))
     app.run(host="127.0.0.1", port=port, threaded=True)
 

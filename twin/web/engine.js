@@ -1,13 +1,13 @@
-/* The map engine. Ours, from Web Mercator up — no MapLibre, no CDN.
+/* The map engine. Ours, from Web Mercator up.
  *
- * WHY WRITE THIS RATHER THAN IMPORT ONE. Three reasons that survived the
- * benchmark: (1) every library fetches its tiles and its own code at view
- * time, and this product has to work in a garden with no signal; (2) a
- * library's vector layer owns hit-testing, and property SELECTION is the
- * one interaction that must never pick the neighbour's house — we need
- * that code to be ours and tested; (3) a 900 KB dependency to draw
- * polygons on a canvas is a poor trade when the projection is fifteen
- * lines and the renderer is two hundred.
+ * WHY WRITE THIS RATHER THAN USE A LIBRARY'S. A library's vector layer owns
+ * hit-testing, and property SELECTION is the one interaction that must never
+ * pick the neighbour's house: that code has to be ours and tested. So this
+ * file owns the camera, the taps and every outline on screen.
+ *
+ * The streets UNDER it are a different matter. Drawing a whole street map
+ * well is years of work somebody has already given away, so MapLibre draws
+ * them, bundled with the app and as a picture only (see street.js).
  *
  * It is a real engine, not a demo: fractional zoom, LOD, frustum
  * culling, a layer stack, geodesic-consistent screen maths, pointer and
@@ -206,9 +206,18 @@ export class GeoJSONLayer extends Layer {
             ctx.fillStyle = sel ? st.fillSelected : hov ? st.fillHover : st.fill;
             ctx.fill('evenodd');
           }
-          ctx.lineWidth = (sel ? st.widthSelected : st.width) * s;
+          ctx.lineJoin = ctx.lineCap = 'round';
+          const width = (sel ? st.widthSelected : st.width) * s;
+          if (map.backdrop && st.halo !== false) {
+            /* These colours were chosen for a dark page and say how sure we
+             * are of a line. On a pale street map they keep their meaning
+             * and gain a dark edge, rather than change. */
+            ctx.lineWidth = width + 2.4 * s;
+            ctx.strokeStyle = 'rgba(20,24,32,0.62)';
+            ctx.stroke();
+          }
+          ctx.lineWidth = width;
           ctx.strokeStyle = sel ? st.strokeSelected : st.stroke;
-          ctx.lineJoin = 'round';
           ctx.stroke();
         }
       }
@@ -343,6 +352,7 @@ export class MapEngine {
     this.minZoom = opts.minZoom == null ? 1 : opts.minZoom;
     this.maxZoom = opts.maxZoom == null ? 22 : opts.maxZoom;
     this.layers = [];
+    this.backdrop = false;                     // something is drawn beneath
     this._listeners = {};
     this._pointers = new Map();
     this._drag = null;
@@ -469,8 +479,13 @@ export class MapEngine {
       this._raf = null;
       const ctx = this.ctx;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.fillStyle = '#0e1116';
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      /* With a street map underneath, the canvas is a clear sheet over it. */
+      if (this.backdrop) {
+        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      } else {
+        ctx.fillStyle = '#0e1116';
+        ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      }
       for (const l of this.layers) if (l.visible) l.draw(this, ctx);
       this.emit('render', this.viewState());
     });

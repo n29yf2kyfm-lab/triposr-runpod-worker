@@ -75,6 +75,39 @@ commercial use — see STAGE 0.
     node twin/e2e.js                            # 19 browser E2E
     node twin/e2e_twin.js                       # 55 browser E2E, the editor
     node twin/e2e_house.js                      # 16 browser E2E, address and render
+    python3 -m unittest twin.test_maps          # 19 offline: street map, directions
+    node twin/e2e_maps.js                       # 18 browser E2E, street map, directions
+
+## Street map and directions
+
+Free tools, no key, no account. Get the two downloads once:
+
+    python3 -m twin.streetmap get     # 130 MB: streets for 40 km round Birmingham
+    python3 -m twin.routes get        # 105 MB: route planner and Birmingham's roads
+
+| tool | what it does here |
+|---|---|
+| OpenStreetMap | the map data behind all of it, and the building outlines |
+| MapLibre GL JS | draws the street map in the browser (`web/vendor`, `web/street.js`) |
+| Protomaps | the streets as one file on this machine, so they work with no signal |
+| OpenFreeMap | everywhere the file does not cover, over the net, through our server |
+| GraphHopper | plans the drive to the job, on this machine (`routes.py`, needs Java 17+) |
+
+Without the downloads the app still runs: the street map comes from
+OpenFreeMap and Directions says what is missing.
+
+- **The street map is a picture.** Our own engine still decides which building
+  was tapped, and nothing is measured off the map.
+- **Nobody is told where you are looking** inside the downloaded area. Outside
+  it, OpenFreeMap sees which squares are asked for, from this server.
+- **Drive times are for clear roads.** There is no live traffic.
+- **Roads cover Birmingham and the eastern Black Country** (52.36 to 52.64 N,
+  2.21 to 1.68 W). For more, give `twin.routes get --roads` a bigger
+  OpenStreetMap extract.
+
+Openrouteservice does the same job as GraphHopper and is not used. Organic
+Maps, CoMaps and OsmAnd are phone apps on the same map data; there is nothing
+in them to build in.
 
 ## Imagery
 

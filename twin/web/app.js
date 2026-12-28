@@ -10,13 +10,17 @@
 import { MapEngine, GeoJSONLayer, RasterLayer, TileLayer, scaleBar,
          bboxOf } from './engine.js';
 import { openTwin, initTwinUI } from './twin.js';
+import { StreetMap } from './street.js';
+import { setupDrive } from './drive.js';
 
 const $ = (id) => document.getElementById(id);
-const map = new MapEngine($('map'), { centre: [-1.8476, 52.4856], zoom: 3 });
+const map = new MapEngine($('map'), { centre: [-1.8476, 52.4856], zoom: 6.4 });
 
-/* Imagery sits UNDER the vectors. Two kinds: a surface render we make
+/* The street map is a picture beneath the canvas (street.js). Imagery sits
+ * on top of it and UNDER the vectors. Two kinds: a surface render we make
  * ourselves from LIDAR (no licence to breach, no key), and keyed
  * commercial tiles proxied by our server when a key is configured. */
+const street = new StreetMap(map, $('street'), (line) => credit('street', line));
 const surface = map.addLayer(new RasterLayer('surface', { zIndex: 1 }));
 let tiles = null;
 const buildings = map.addLayer(new GeoJSONLayer('buildings', { zIndex: 10 }));
@@ -107,7 +111,7 @@ async function loadBuildings(force, attempt = 0) {
   if (map.zoom < 16) {
     buildings.data = null;
     map.render();
-    status('Zoom in to load building footprints', 2500);
+    if (!drive.line.data) status('Zoom in to load building footprints', 2500);
     return;
   }
   const [w, s, e, n] = map.bounds();
@@ -146,22 +150,41 @@ async function loadBuildings(force, attempt = 0) {
   }
 }
 
+/* Who made what is on screen NOW. One line per layer, so hiding a layer
+ * takes its credit with it. */
+const credits = new Map();
+function credit(layer, line) {
+  if (line) credits.set(layer, line); else credits.delete(layer);
+  $('attrib').textContent = [...new Set(credits.values())].join('\n');
+}
+
 function attribution(prov) {
-  const lines = new Set(($('attrib').textContent || '')
-    .split('\n').filter(Boolean));
-  if (prov && prov.source_dataset === 'openstreetmap') {
-    lines.add('© OpenStreetMap contributors (ODbL)');
-  }
-  $('attrib').textContent = [...lines].join('\n');
+  credit('buildings', prov && prov.source_dataset === 'openstreetmap'
+    ? '© OpenStreetMap contributors (ODbL)' : null);
 }
 
 /* --- imagery --------------------------------------------------------- */
-let imagerySource = 'lidar-hillshade';
+let imagerySource = 'street';
+let imagerySources = {};
 let surfaceKey = null;
 
 async function loadImagery(force) {
-  if (imagerySource === 'none') { surface.clear(); map.render(); return; }
-  if (tiles) { tiles.visible = false; }
+  /* Streets stay underneath everything but a blank page: imagery has edges,
+   * and past them there should be a road name rather than a black hole. */
+  if (street.on !== (imagerySource !== 'none')) {
+    await street.show(imagerySource !== 'none');
+    if (street.on && street.failed) {
+      status('Street map unavailable: ' + street.failed, 6000);
+    }
+  }
+  if (tiles) tiles.visible = false;
+  if (imagerySource === 'none' || imagerySource === 'street') {
+    surface.clear();
+    surfaceKey = null;
+    credit('imagery', null);
+    map.render();
+    return;
+  }
   if (imagerySource !== 'lidar-hillshade') {
     surface.clear();
     if (!tiles) {
@@ -169,6 +192,7 @@ async function loadImagery(force) {
     }
     tiles.urlTemplate = `/api/tiles/${imagerySource}/{z}/{x}/{y}`;
     tiles.visible = true;
+    credit('imagery', (imagerySources[imagerySource] || {}).attribution);
     map.render();
     return;
   }
@@ -193,21 +217,16 @@ async function loadImagery(force) {
   }
   status('');
   surface.set(body.image, body.bounds, () => map.render());
-  attributionLine(body.attribution);
-}
-
-function attributionLine(line) {
-  const lines = new Set(($('attrib').textContent || '')
-    .split('\n').filter(Boolean));
-  if (line) lines.add(line);
-  $('attrib').textContent = [...lines].join('\n');
+  credit('imagery', body.attribution);
 }
 
 async function buildImageryPicker() {
   const { body } = await api('/api/imagery?country=GB');
   const sel = $('imagery');
-  sel.innerHTML = '<option value="none">No imagery</option>';
+  sel.innerHTML = '<option value="street">Street map</option>' +
+    '<option value="none">Plain background</option>';
   for (const s of body.sources) {
+    imagerySources[s.key] = s;
     const o = document.createElement('option');
     o.value = s.key;
     o.textContent = `${s.name} — ${s.resolution_m} m/px` +
@@ -256,7 +275,9 @@ function kv(k, v) {
   return `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
 }
 
+let lastPicked = null;
 async function selectProperty(lon, lat) {
+  lastPicked = [lat, lon];
   status('Reading the property…', 0);
   const { body } = await api(`/api/property?lat=${lat}&lon=${lon}`);
   status('');
@@ -398,12 +419,19 @@ map.on('move', () => {
   $('bar').style.width = sb.px + 'px';
 });
 
+const drive = setupDrive({
+  map, api, status, credit,
+  target: () => $('q').value.trim() || (lastPicked && lastPicked.join(',')),
+});
+
 buildImageryPicker();
 initTwinUI();
+loadImagery(false);
 map.emit('move', map.viewState());
 
 /* Expose for the test harness — assertions run against the real engine
  * state, not against a screenshot. */
-window.__twin = { map, buildings, selection, surface, loadBuildings,
+window.__twin = { map, buildings, selection, surface, street, drive,
+                  loadBuildings,
                   loadImagery, selectProperty, scaleBar,
                   setImagery: (k) => { imagerySource = k; return loadImagery(true); } };

@@ -174,6 +174,30 @@ LICENCES = {
               "and neither stores nor returns them. Selling a product on "
               "that lookup should be cleared with OS first "
               "(PricingLicensing@os.uk)."),
+    "openfreemap": Licence(
+        key="openfreemap", name="OpenFreeMap public tiles (data ODbL)",
+        url="https://openfreemap.org/tos/",
+        commercial=True,
+        attribution="OpenFreeMap © OpenMapTiles Data from OpenStreetMap",
+        share_alike=True, redistribute=False, cache=False,
+        notes="Free, no key, commercial use allowed. Squares are shown as "
+              "they are looked at and not kept here: bulk collection is "
+              "forbidden, and saving an area for offline use has its own "
+              "limits (3,000 tiles and 50 MB a time). For offline use this "
+              "product has its own map file instead, see streetmap.py."),
+    "protomaps-build": Licence(
+        key="protomaps-build", name="Protomaps daily basemap build (data ODbL)",
+        url="https://docs.protomaps.com/basemaps/downloads",
+        commercial=True, attribution="Protomaps © OpenStreetMap contributors",
+        share_alike=True, redistribute=True, cache=True,
+        notes="OpenStreetMap as one file to be downloaded and kept."),
+    "graphhopper-osm": Licence(
+        key="graphhopper-osm", name="GraphHopper (Apache 2.0) on OSM roads",
+        url="https://github.com/graphhopper/graphhopper",
+        commercial=True, attribution="GraphHopper © OpenStreetMap contributors",
+        share_alike=True, redistribute=True, cache=True,
+        notes="Runs on this machine. The program is Apache 2.0 and the roads "
+              "are OpenStreetMap under ODbL."),
     "overpass-policy": Licence(
         key="overpass-policy", name="Overpass API instance policy (data ODbL)",
         url="https://dev.overpass-api.de/",
