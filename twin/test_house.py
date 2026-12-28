@@ -461,7 +461,7 @@ class TestTheSetting(unittest.TestCase):
             self.assertGreater(s["sun_alt"], 19.0)
 
     def test_the_orbit_camera_stands_where_the_viewer_does(self):
-        c = setting.orbit_camera([0, 0, 8, 12], 7.6, 0.7, 0.5, 20.0)
+        c = setting.orbit_camera([0, 0, 8, 12], 0.7, 0.5, 20.0)
         self.assertAlmostEqual(4 + math.sin(0.7) * math.cos(0.5) * 20,
                                c["pos"][0])
         self.assertAlmostEqual(6 - math.cos(0.7) * math.cos(0.5) * 20,
@@ -473,6 +473,164 @@ class TestTheSetting(unittest.TestCase):
             self.assertIn("setSun(a.lat, a.lon, d, a.bearing_deg)", fh.read())
         with open(os.path.join(here, "render3d.js")) as fh:
             self.assertIn("az - bearingDeg * rad", fh.read())
+
+
+class TestTheOutlineCheck(unittest.TestCase):
+    """A realistic picture is mostly leaves and brick. The check has to
+    see the house through them, and still notice when it has moved."""
+
+    def _picture(self, dx=0, dy=0, ridge=0, busy=False):
+        import io
+        import numpy as np
+        from PIL import Image, ImageDraw
+        im = Image.new("L", (900, 600), 150)
+        dr = ImageDraw.Draw(im)
+        dr.rectangle((0, 470, 900, 600), fill=70)
+        dr.rectangle((250 + dx, 250 + dy, 650 + dx, 470 + dy), fill=105)
+        dr.polygon([(230 + dx, 250 + dy), (450 + dx, 110 + dy - ridge),
+                    (670 + dx, 250 + dy)], fill=60)
+        a = np.asarray(im, float)
+        if busy:
+            rng = np.random.default_rng(5)
+            a = a + rng.normal(0, 14, a.shape)
+            y, x = np.mgrid[0:600, 0:900]
+            leaf = (y > 440) | (x < 170) | (x > 740)     # hedges and trees
+            a[leaf] = rng.uniform(0, 255, int(leaf.sum()))
+            wall = (y > 250 + dy) & (y < 440) & (x > 250 + dx) & (x < 650 + dx)
+            a[wall & ((y % 8 == 0) | (x % 23 == 0))] += 45     # joints
+        buf = io.BytesIO()
+        Image.fromarray(np.clip(a, 0, 255).astype("uint8")).save(buf, "PNG")
+        return buf.getvalue()
+
+    def test_leaves_and_brick_do_not_hide_a_faithful_house(self):
+        from twin import fidelity
+        rep = fidelity.edge_recall(self._picture(), self._picture(busy=True))
+        self.assertTrue(rep["passed"], rep)
+
+    def test_and_do_not_excuse_one_that_moved(self):
+        from twin import fidelity
+        for kw in ({"dx": 18}, {"dy": 18}, {"ridge": 45}, {"dx": -40}):
+            rep = fidelity.edge_recall(self._picture(),
+                                       self._picture(busy=True, **kw))
+            self.assertFalse(rep["passed"], (kw, rep))
+
+
+class TestTheRenderJob(unittest.TestCase):
+    def setUp(self):
+        from twin import api, commands
+        self.api = api
+        self.pj = commands.Project(semi())
+        api._projects[self.pj.id] = self.pj
+        self.http = api.app.test_client()
+        self.url = f"/api/project/{self.pj.id}/render"
+        self.addCleanup(api._projects.pop, self.pj.id, None)
+        self.addCleanup(api._renders.pop, self.pj.id, None)
+
+    def _wait(self):
+        import time
+        for _ in range(200):
+            got = self.http.get(self.url).get_json()
+            if got["state"] != "running":
+                return got
+            time.sleep(0.01)
+        self.fail("the job never finished")
+
+    def _fake(self, massing, *, out_path, bld, **kw):
+        self.kw = kw
+        with open(out_path, "wb") as fh:
+            fh.write(b"PNG")
+        return {"path": out_path, "caption": "c", "assumed": ["x"]}
+
+    def test_press_wait_collect(self):
+        with mock.patch.object(blender, "usable", return_value=(True, "")), \
+                mock.patch.object(blender, "render", self._fake):
+            self.assertEqual("running",
+                             self.http.post(self.url, json={}).get_json()["state"])
+            got = self._wait()
+        self.assertEqual("done", got["state"])
+        self.assertNotIn("path", got["report"])
+        self.assertNotIn("yaw", self.kw)                 # street view
+        with self.http.get(got["image"]) as r:
+            self.assertEqual(b"PNG", r.data)
+
+    def test_the_screen_view_uses_the_screen_camera_and_sun(self):
+        with mock.patch.object(blender, "usable", return_value=(True, "")), \
+                mock.patch.object(blender, "render", self._fake):
+            self.http.post(self.url, json={"view": "screen", "yaw": 0.7,
+                                           "pitch": 0.5, "dist": 25,
+                                           "hour": 12})
+            self._wait()
+        self.assertEqual((0.7, 0.5, 25.0), (self.kw["yaw"], self.kw["pitch"],
+                                            self.kw["dist"]))
+        self.assertAlmostEqual(61, self.kw["sun_alt"], delta=2)
+
+    def test_one_at_a_time_and_a_failure_frees_the_next(self):
+        def boom(*a, **k):
+            raise blender.NotAvailable("Blender failed to render: x")
+        with mock.patch.object(blender, "usable", return_value=(True, "")), \
+                mock.patch.object(blender, "render", boom):
+            self.api._render_lock.acquire()
+            try:
+                got = self.http.post(self.url, json={}).get_json()
+                self.assertTrue(got["busy"])
+            finally:
+                self.api._render_lock.release()
+            for _ in range(2):
+                self.http.post(self.url, json={})
+                got = self._wait()
+                self.assertEqual("failed", got["state"])
+                self.assertIn("failed to render", got["reason"])
+
+    def test_bad_requests_and_a_missing_blender_are_explained(self):
+        for bad in ({"quality": "4k"}, {"hour": 0},
+                    {"view": "screen", "yaw": 0, "pitch": 9, "dist": 20}):
+            self.assertEqual(400, self.http.post(self.url, json=bad).status_code)
+        with mock.patch.object(blender, "usable",
+                               return_value=(False, "Blender is not on PATH")):
+            got = self.http.post(self.url, json={}).get_json()
+        self.assertFalse(got["available"])
+        self.assertIn("Blender", got["reason"])
+
+
+class TestAddressInTheApp(unittest.TestCase):
+    def setUp(self):
+        from twin import api
+        self.api = api
+        api._houses.clear()
+        self.http = api.app.test_client()
+
+    def test_a_typed_house_opens_as_that_house(self):
+        found = sourced({"feature": feature(0, 0, 6.8, 7.94), "lat": LAT,
+                         "lon": LON, "survey": SURVEY, "homes": 2,
+                         "attached": [], "notes": [], "neighbours": []})
+        none = Missing("off", asked=("test",))
+        reg = mock.Mock()
+        for m in ("elevation", "roads", "buildings", "surface"):
+            getattr(reg, m).return_value = none
+        with mock.patch.object(self.api, "_registry", reg), \
+                mock.patch.object(self.api.address_mod, "find",
+                                  return_value=found) as find:
+            hit = self.http.get("/api/search?q=9+High+St+AB1+2CD").get_json()
+            self.assertEqual("house", hit["value"][0]["type"])
+            got = self.http.post("/api/project", json={
+                "postcode": hit["value"][0]["postcode"],
+                "number": hit["value"][0]["number"]}).get_json()
+        self.assertEqual(1, find.call_count)            # looked up once
+        blk = got["building"]["blocks"][0]
+        self.assertEqual(2, blk["storeys"])
+        self.assertAlmostEqual(7.46, blk["depth"], places=2)
+
+    def test_an_unknown_door_still_shows_the_street(self):
+        reg = mock.Mock()
+        reg.geocode.return_value = sourced([{"label": "AB1 2CD", "lat": LAT,
+                                             "lon": LON, "accuracy_m": 100}])
+        with mock.patch.object(self.api, "_registry", reg), \
+                mock.patch.object(self.api.address_mod, "find",
+                                  return_value=Missing("no certificate",
+                                                       asked=("t",))):
+            got = self.http.get("/api/search?q=9+High+St+AB1+2CD").get_json()
+        self.assertTrue(got["available"])
+        self.assertEqual("no certificate", got["house"]["reason"])
 
 
 if __name__ == "__main__":

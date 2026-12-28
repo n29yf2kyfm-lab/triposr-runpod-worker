@@ -208,14 +208,13 @@ def street_camera(rect, joined, top):
             "look": list(look), "vfov_deg": 42.0, "level": True}
 
 
-def orbit_camera(bounds, top, yaw, pitch, dist):
+def orbit_camera(bounds, yaw, pitch, dist):
     """Exactly where the on-screen viewer is standing."""
     cx, cy = (bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0
-    tz = top * 0.45
     return {"pos": [cx + math.sin(yaw) * math.cos(pitch) * dist,
                     cy - math.cos(yaw) * math.cos(pitch) * dist,
-                    max(0.4, tz + math.sin(pitch) * dist)],
-            "look": [cx, cy, tz], "vfov_deg": 45.0, "level": False}
+                    max(0.4, math.sin(pitch) * dist)],
+            "look": [cx, cy, 0.0], "vfov_deg": 45.0, "level": False}
 
 
 def in_the_way(ring, cam, rect):

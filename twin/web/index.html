@@ -95,7 +95,7 @@ summary{cursor:pointer;color:var(--dim);font-size:12px}
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none"
          stroke="#98a0ae" stroke-width="2"><circle cx="11" cy="11" r="7"/>
       <path d="M20 20l-3.5-3.5"/></svg>
-    <input id="q" placeholder="Postcode, address or place — anywhere"
+    <input id="q" placeholder="House number and postcode, or any place"
            autocomplete="off" spellcheck="false">
     <button id="go">Search</button>
   </div>
@@ -225,6 +225,25 @@ summary{cursor:pointer;color:var(--dim);font-size:12px}
         </div>
         <div id="groundNote" class="dim small">Real imagery draped under the
           3D, placed by the same projection the model uses.</div>
+      </div>
+
+      <div class="sect"><h3>Realistic picture</h3>
+        <div class="row">
+          <button id="rendBtn" class="primary">Render this house</button>
+          <select id="rendView">
+            <option value="street">From the street</option>
+            <option value="screen">As on screen</option>
+          </select>
+        </div>
+        <div id="rendNote" class="dim small">Made on this computer from the
+          measured model, with no internet and no charge. Takes a minute or
+          two.</div>
+        <div id="rendWrap" hidden style="margin-top:8px">
+          <a id="rendLink" target="_blank" rel="noopener">
+            <img id="rendImg" alt="Realistic picture of the measured model"
+              style="width:100%;border-radius:6px;display:block"></a>
+          <div id="rendCap" class="dim small" style="margin-top:4px"></div>
+        </div>
       </div>
 
       <div class="sect"><h3>Photoreal impression</h3>

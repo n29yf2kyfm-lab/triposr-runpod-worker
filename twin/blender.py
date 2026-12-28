@@ -482,10 +482,14 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
     if yaw is None:
         cam = setting_mod.street_camera(rect, joined, sc["top"])
     else:
-        x0, y0, x1, y1 = sc["bounds"]
+        # The walls, not the eaves: what the viewer centres itself on.
+        x0 = min(p["x"] for p in sc["plan"])
+        y0 = min(p["y"] for p in sc["plan"])
+        x1 = max(p["x"] + p["width"] for p in sc["plan"])
+        y1 = max(p["y"] + p["depth"] for p in sc["plan"])
         cam = setting_mod.orbit_camera(
-            sc["bounds"], sc["top"], yaw, pitch,
-            dist or max(x1 - x0, y1 - y0, 6.0) * 2.0)
+            (x0, y0, x1, y1), yaw, pitch,
+            dist or max(x1 - x0, y1 - y0, 6.0) * 2.1)
     when = None
     if sun_az is None or sun_alt is None:
         when, s = best_sun(bld, "left" not in joined,

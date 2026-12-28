@@ -15,8 +15,11 @@ world.
 from __future__ import annotations
 
 import base64
+import datetime
 import json
+import math
 import os
+import threading
 import time
 
 from flask import Flask, Response, jsonify, request, send_from_directory
@@ -688,6 +691,127 @@ def project_impression(pid):
 
 class _TooBig(Exception):
     pass
+
+
+# ------------------------------------------------ the local renderer
+# One picture at a time: Cycles takes every core, so two at once would
+# only make both slow. Jobs live as long as the process, like projects.
+_render_lock = threading.Lock()
+_renders = {}
+_RENDER_SIZE = {"draft": (960, 640, 24), "good": (1500, 1000, 96)}
+
+
+def _render_dir():
+    d = os.path.join(os.path.expanduser("~"), ".twin", "renders")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@app.get("/api/render")
+def render_available():
+    """Can this machine render? Asked before the button is offered."""
+    from . import blender
+    ok, why = blender.usable()
+    return jsonify({"available": ok, "reason": why or None})
+
+
+@app.post("/api/project/<pid>/render")
+def project_render(pid):
+    """Start a realistic picture of the design as it stands now.
+
+    view "street" stands on the pavement; "screen" stands where the 3D
+    viewer is standing. Returns at once; poll the GET for the result.
+    """
+    from . import blender
+    from . import design as design_mod
+    pj = _project(pid)
+    body = request.get_json(silent=True) or {}
+    quality = body.get("quality", "good")
+    if quality not in _RENDER_SIZE:
+        raise ValueError("quality must be draft or good")
+    width, height, samples = _RENDER_SIZE[quality]
+    opt = {"width": width, "height": height, "samples": samples}
+
+    def number(name, lo, hi):
+        v = float(body[name])
+        if not (math.isfinite(v) and lo <= v <= hi):
+            raise ValueError(f"{name} must be between {lo} and {hi}")
+        return v
+    if body.get("view", "street") == "screen":
+        opt.update(yaw=number("yaw", -1e4, 1e4),
+                   pitch=number("pitch", 0.0, 1.571),
+                   dist=number("dist", 3.0, 400.0))
+    if body.get("hour") is not None:
+        # The same clock as the sun slider: midsummer day, UTC.
+        hour = number("hour", 0, 23.99)
+        bld0 = pj.current()
+        sun = blender.sun_vector(
+            bld0.anchor_lat, bld0.anchor_lon,
+            datetime.datetime(2026, 6, 21, int(hour), int(hour % 1 * 60)))
+        if sun["altitude_deg"] < 3.0:
+            raise ValueError("the sun is down at that hour: move the sun "
+                             "slider to daytime first")
+        opt.update(sun_alt=sun["altitude_deg"], sun_az=sun["azimuth_deg"])
+    ok, why = blender.usable()
+    if not ok:
+        return jsonify({"available": False, "reason": why})
+    if not _render_lock.acquire(blocking=False):
+        return jsonify({"available": False, "busy": True,
+                        "reason": "another picture is being rendered; try "
+                                  "again when it finishes"})
+    try:
+        bld = pj.current()
+        massing = design_mod.massing(bld)
+        out = os.path.join(_render_dir(), f"{pj.id}.png")
+        job = {"state": "running", "started": time.time()}
+        _renders[pj.id] = job
+
+        def work():
+            try:
+                job["report"] = blender.render(massing, out_path=out,
+                                               bld=bld, **opt)
+                job["state"] = "done"
+            except Exception as e:           # shown to the user, not lost
+                job.update(state="failed", reason=str(e)[:600])
+            finally:
+                job["seconds"] = round(time.time() - job["started"], 1)
+                _render_lock.release()
+        threading.Thread(target=work, daemon=True).start()
+    except BaseException:
+        _render_lock.release()
+        raise
+    return jsonify({"available": True, "state": "running"})
+
+
+@app.get("/api/project/<pid>/render")
+def project_render_status(pid):
+    pj = _project(pid)
+    job = _renders.get(pj.id)
+    if not job:
+        return jsonify({"available": False, "state": "none",
+                        "reason": "nothing has been rendered yet"})
+    out = {"available": job["state"] != "failed", "state": job["state"],
+           "seconds": job.get("seconds",
+                              round(time.time() - job["started"], 1))}
+    if job["state"] == "failed":
+        out["reason"] = job["reason"]
+    if job["state"] == "done":
+        out["report"] = {k: v for k, v in job["report"].items()
+                         if k != "path"}         # a server path is ours
+        out["image"] = (f"/api/project/{pj.id}/render.png"
+                        f"?t={int(job['started'])}")
+    return jsonify(out)
+
+
+@app.get("/api/project/<pid>/render.png")
+def project_render_image(pid):
+    pj = _project(pid)
+    job = _renders.get(pj.id)
+    if not job or job["state"] != "done":
+        return jsonify({"available": False,
+                        "reason": "nothing has been rendered yet"}), 404
+    return send_from_directory(_render_dir(), f"{pj.id}.png",
+                               mimetype="image/png", max_age=0)
 
 
 def _place_from(address: str) -> str:

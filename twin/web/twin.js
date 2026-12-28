@@ -43,15 +43,16 @@ async function post(path, payload) {
 }
 
 /* --- opening a twin --------------------------------------------------- */
-export async function openTwin(lat, lon) {
+export async function openTwin(lat, lon, house) {
   status('Building the twin…', 0);
-  const { body } = await post('/api/project', { lat, lon });
+  const { body } = await post('/api/project', house || { lat, lon });
   if (!body.available) {
     status(`Cannot build a twin here — ${body.reason || 'no building'}`, 8000);
     return null;
   }
   project = body;
   $('workspace').style.display = 'flex';
+  $('rendWrap').hidden = true;           // that picture was another house
   ensureViews();
   const b = await api(`/api/project/${body.project_id}/baseline`);
   baseline = b.body && b.body.available ? b.body.massing : null;
@@ -542,6 +543,52 @@ export function initTwinUI() {
    * live for that: an unrendered canvas reads back transparent, and a
    * blank frame would come back as a beautiful house that is not this
    * one — the exact failure this whole product exists to avoid. */
+  $('rendBtn').onclick = async () => {
+    if (!project) return;
+    const pid = project.project_id;
+    const note = $('rendNote'), btn = $('rendBtn');
+    const ask = { view: $('rendView').value };
+    if (ask.view === 'screen') {
+      const tab = document.querySelector('#tabs button[data-tab="3d"]');
+      if (tab && !tab.classList.contains('on')) tab.click();
+      if (!viewer) { note.textContent = 'The 3D view is not running.'; return; }
+      Object.assign(ask, { yaw: viewer.yaw, pitch: viewer.pitch,
+                           dist: viewer.dist, hour: +$('sunTime').value });
+    }
+    const fail = (why) => {
+      note.innerHTML = '<span style="color:#e2a33a">No picture</span>: '
+        + esc(why || 'the renderer stopped');
+    };
+    btn.disabled = true;
+    note.textContent = 'Rendering. You can keep working.';
+    try {
+      let { body } = await post(`/api/project/${pid}/render`, ask);
+      if (body.state !== 'running') { fail(body.reason); return; }
+      while (body.state === 'running') {
+        await new Promise((r) => setTimeout(r, 2000));
+        ({ body } = await api(`/api/project/${pid}/render`));
+        if (body.state === 'running') {
+          note.textContent = `Rendering, ${Math.round(body.seconds)} s so far. `
+            + 'You can keep working.';
+        }
+      }
+      if (body.state !== 'done') { fail(body.reason); return; }
+      // Somebody may have opened another house while this one rendered.
+      if (!project || project.project_id !== pid) return;
+      $('rendImg').src = body.image;
+      $('rendLink').href = body.image;
+      $('rendWrap').hidden = false;
+      $('rendCap').textContent = body.report.caption + ' Assumed: '
+        + body.report.assumed.join('; ') + '.'
+        + (body.report.sun_at ? ` Sun as it stands on ${body.report.sun_at}.` : '');
+      note.textContent = `Done in ${Math.round(body.seconds)} s.`;
+    } catch (e) {
+      fail('the server could not be reached: ' + e.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
   $('imprBtn').onclick = async () => {
     if (!project) return;
     const note = $('imprNote');

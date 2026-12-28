@@ -62,6 +62,19 @@ async function search() {
     return;
   }
   status('');
+  if (body.house) {
+    // The postcode is real but that door was not found: say which, and
+    // show the street so the house can be tapped instead.
+    status(`${body.house.reason}. ${body.house.detail || ''}`, 12000);
+  }
+  if (body.value.length === 1 && body.value[0].type === 'house') {
+    const h = body.value[0];
+    map.setView([h.lon, h.lat], 19);
+    loadBuildings(true);
+    loadImagery(true);
+    openTwin(h.lat, h.lon, { postcode: h.postcode, number: h.number });
+    return;
+  }
   for (const hit of body.value) {
     const div = document.createElement('div');
     div.className = 'res';
