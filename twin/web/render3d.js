@@ -274,7 +274,10 @@ class MeshBuilder {
       gutter: [0.13, 0.13, 0.14], sill: [0.66, 0.64, 0.60],
       metal: [0.82, 0.81, 0.79], pot: [0.60, 0.36, 0.25],
       road: [0.05, 0.05, 0.06], pavement: [0.55, 0.54, 0.51],
-      drive: [0.32, 0.16, 0.12],
+      drive: [0.32, 0.16, 0.12], doorx: [0.80, 0.79, 0.77],
+      white: [0.86, 0.85, 0.83], timber: [0.24, 0.18, 0.15],
+      slab: [0.53, 0.50, 0.45], planter: [0.72, 0.72, 0.72],
+      net: [0.88, 0.89, 0.88], sooty: [0.36, 0.34, 0.32], joint: [0.28, 0.28, 0.21],
     }, look.colours);
     for (const m of look.meshes) {
       // A photograph of the real street beats our drawing of it.

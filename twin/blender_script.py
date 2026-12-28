@@ -246,8 +246,11 @@ def brickwork(name, rgb, upright=False):
 
 
 def plain(name, rgb, rough=0.6, grain=None, spec_level=0.35, depth=0.001,
-          vary=0.0, metallic=0.0):
+          vary=0.0, metallic=0.0, glow=0.0):
     m, nt, b = new_mat(name)
+    if glow:                      # thin cloth, lit from the room side too
+        b.inputs["Emission Color"].default_value = (*rgb, 1)
+        b.inputs["Emission Strength"].default_value = glow
     b.inputs["Base Color"].default_value = (*rgb, 1)
     b.inputs["Roughness"].default_value = rough
     b.inputs["Specular IOR Level"].default_value = spec_level
@@ -260,6 +263,26 @@ def plain(name, rgb, rough=0.6, grain=None, spec_level=0.35, depth=0.001,
             nt.links.new(b.inputs["Base Color"], mix(
                 nt, noise(nt, pos, grain * 0.06, 5.0), shade(rgb, 1 - vary),
                 shade(rgb, 1 + vary)))
+    return m
+
+
+def each(name, rgb):
+    """Concrete where every separate piece has weathered its own amount,
+    with lichen and tyre marks across the lot."""
+    m, nt, b = new_mat(name)
+    geo = nt.nodes.new("ShaderNodeNewGeometry")
+    pos = geo.outputs["Position"]
+    col = mix(nt, geo.outputs["Random Per Island"], shade(rgb, 0.82),
+              shade(rgb, 1.18))
+    col = mix(nt, 0.8, col, ramp(nt, noise(nt, pos, 1.3, 7.0, 0.65), [
+        (0.32, (0.66, 0.65, 0.61)), (0.66, (1.16, 1.15, 1.13))]), "MULTIPLY")
+    grit = noise(nt, pos, 60.0, 5.0, 0.7)
+    col = mix(nt, 0.5, col, ramp(nt, grit, [
+        (0.3, (0.7, 0.7, 0.7)), (0.7, (1.25, 1.25, 1.25))]), "MULTIPLY")
+    nt.links.new(b.inputs["Base Color"], col)
+    b.inputs["Roughness"].default_value = 0.94
+    b.inputs["Specular IOR Level"].default_value = 0.25
+    bump(nt, b, grit, 0.003, 0.6)
     return m
 
 
@@ -348,6 +371,14 @@ MAT = {
     "mortar": plain("Mortar", (0.30, 0.28, 0.25), 0.95, 50.0),
     "lead": plain("Lead", (0.13, 0.14, 0.15), 0.55, 20.0),
     "pot": plain("Pot", (0.27, 0.10, 0.055), 0.8, 30.0, vary=0.2),
+    "doorx": plain("OtherDoors", (0.62, 0.61, 0.58), 0.35, spec_level=0.5),
+    "white": plain("Painted", (0.70, 0.69, 0.66), 0.7, 40.0, vary=0.08),
+    "timber": plain("Timber", (0.055, 0.032, 0.022), 0.85, 30.0, vary=0.35),
+    "slab": each("Slab", (0.205, 0.180, 0.145)),
+    "planter": plain("Planter", (0.42, 0.42, 0.42), 0.6, 30.0, vary=0.1),
+    "net": plain("Net", (0.78, 0.79, 0.77), 0.95, glow=0.16),
+    "sooty": brickwork("Sooty", (0.085, 0.074, 0.066)),
+    "joint": plain("Joint", (0.060, 0.062, 0.034), 0.98, 40.0, vary=0.4),
 }
 TILE = by_rnd("Tile", [(0.0, shade(roof_rgb, 0.55)), (0.35, shade(roof_rgb, 0.9)),
                        (0.8, shade(roof_rgb, 1.25)),
@@ -366,7 +397,7 @@ BLADE = by_rnd("Blade", [(0.0, (0.045, 0.090, 0.018)), (0.55, (0.100, 0.180, 0.0
 BARK = plain("Bark", (0.075, 0.055, 0.040), 0.95, 25.0, depth=0.01, vary=0.3)
 SOIL = plain("Soil", (0.070, 0.098, 0.030), 0.98, 14.0, spec_level=0.05,
              depth=0.05, vary=0.5)
-SLAB = plain("Paving", (0.27, 0.255, 0.23), 0.9, 35.0, depth=0.003, vary=0.25)
+SLAB = MAT["slab"]
 KERB = plain("Kerb", (0.34, 0.33, 0.31), 0.9, 30.0, depth=0.003, vary=0.2)
 TARMAC = plain("Tarmac", (0.048, 0.048, 0.050), 0.88, 130.0, depth=0.004,
                vary=0.28)
@@ -429,6 +460,67 @@ def lay_tiles(polys):
         big("tiles", V, F, TILE, R)
 
 
+def lay_rolled(polys):
+    """Big interlocking concrete tiles: a roll and a trough to each, laid
+    in straight lines up the roof, every course standing on the last."""
+    V, F, R = [], [], []
+    k, m = 0, 9
+    gauge = 0.345
+
+    def roll(t):
+        return 0.028 * max(0.0, math.sin(2 * math.pi * t)) ** 0.8
+    for item in polys:
+        poly = np.array(item["poly"], float)
+        p, q = (np.array(c, float) for c in item["eave"])
+        u = (q - p) / np.linalg.norm(q - p)
+        # whole tiles to the eave, so two halves of a pair meet flat
+        run = np.linalg.norm(q - p)
+        wide = run / max(1, round(run / 0.300))
+        nrm = np.cross(poly[1] - poly[0], poly[2] - poly[0])
+        nrm /= np.linalg.norm(nrm)
+        if nrm[2] < 0:
+            nrm = -nrm
+        v = np.cross(nrm, u)
+        if v[2] < 0:
+            v = -v
+        pu, pv = (poly - p) @ u, (poly - p) @ v
+
+        def span(h):
+            h, xs = min(max(h, 1e-4), pv.max() - 1e-4), []
+            for i in range(len(poly)):
+                j = (i + 1) % len(poly)
+                a, b = pv[i], pv[j]
+                if (a <= h < b) or (b <= h < a):
+                    xs.append(pu[i] + (h - a) / (b - a) * (pu[j] - pu[i]))
+            return (min(xs), max(xs)) if len(xs) > 1 else (0.0, 0.0)
+        for r in range(int(pv.max() / gauge) + 1):
+            v0, v1 = r * gauge - 0.035, min((r + 1) * gauge + 0.03, pv.max())
+            (a0, b0), (a1, b1) = span(v0), span(v1)
+            lo, hi = min(a0, a1), max(b0, b1)
+            for c in range(math.floor(lo / wide) - 1, int(hi / wide) + 2):
+                s0 = c * wide
+                if s0 + wide < lo + 1e-6 or s0 > hi - 1e-6:
+                    continue
+                lift = rng.normal(0, 0.0015)
+                x = rng.random()
+                for h, a, b, base in ((v0, a0, b0, 0.052), (v1, a1, b1, 0.014),
+                                      (v0, a0, b0, 0.018)):
+                    for i in range(m):
+                        s = min(max(s0 + wide * i / (m - 1), a), b)
+                        # the height where it is CUT, or a cut tile keeps
+                        # its whole roll standing up as a fin
+                        V.append(p + u * s + v * h + nrm * (
+                            base + roll((s - s0) / wide) + lift))
+                        R.append(x)
+                F += [(k + i, k + i + 1, k + m + i + 1, k + m + i)
+                      for i in range(m - 1)]
+                F += [(k + 2 * m + i, k + 2 * m + i + 1, k + i + 1, k + i)
+                      for i in range(m - 1)]
+                k += 3 * m
+    if V:
+        big("tiles", V, F, TILE, R)
+
+
 def lay_ridge(lines):
     V, F, R = [], [], []
     k, m = 0, 9
@@ -463,7 +555,7 @@ def house(blk, near):
     mesh("walls", v, [f for k, f in faces if k == "wall"], MAT["wall"], uvs=True)
     roofs = [f for k, f in faces if k == "roof"]
     if near and blk["roof_kind"] != "flat":
-        lay_tiles(blk["planes"])
+        (lay_rolled if P.get("roof_rolled") else lay_tiles)(blk["planes"])
         lay_ridge(blk["ridges"])
         # felt under the tiles, so no daylight shows between them
         mesh("felt", v, roofs, MAT["gutter"])
@@ -473,7 +565,7 @@ def house(blk, near):
             lay_ridge(blk["ridges"])
     for part in blk["parts"]:
         mesh(part["mat"], part["verts"], part["faces"], MAT[part["mat"]],
-             uvs=part["mat"] in ("wall", "soldier"),
+             uvs=part["mat"] in ("wall", "soldier", "sooty"),
              smooth=part["mat"] in ("curtain", "pot"))
 
 

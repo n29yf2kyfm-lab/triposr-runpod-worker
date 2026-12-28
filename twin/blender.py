@@ -49,7 +49,7 @@ import subprocess
 import tempfile
 
 from . import house_mesh
-from . import groundshape
+from . import frontage, groundshape
 from . import setting as setting_mod
 
 BLENDER = os.environ.get("BLENDER_BIN", "blender")
@@ -137,14 +137,14 @@ _WALL = {
 _DOOR = {"green": (0.022, 0.050, 0.040), "white": (0.74, 0.74, 0.72),
          "black": (0.012, 0.012, 0.013), "red": (0.19, 0.016, 0.014),
          "blue": (0.018, 0.045, 0.125), "brown": (0.085, 0.038, 0.018),
-         "grey": (0.10, 0.11, 0.12)}
+         "oak": (0.31, 0.092, 0.022), "grey": (0.10, 0.11, 0.12)}
 _ROOF = {
     "tile": (0.105, 0.062, 0.046),
     "tiles": (0.105, 0.062, 0.046),
     "roof_tiles": (0.105, 0.062, 0.046),
     "clay": (0.145, 0.055, 0.032),
     "slate": (0.026, 0.028, 0.032),
-    "concrete": (0.14, 0.14, 0.14),
+    "concrete": (0.058, 0.049, 0.041),
     "metal": (0.18, 0.19, 0.20),
     "thatch": (0.34, 0.26, 0.13),
 }
@@ -210,6 +210,8 @@ def palette(bld) -> dict:
         "door_rgb": list(_DOOR.get(m.get("door_colour"), _DOOR["green"])),
         "wall_rgb": list(wall),
         "roof_rgb": list(roof),
+        # Concrete tiles are big and rolled; clay and slate lie flat.
+        "roof_rolled": used.get("roof") == "concrete",
         # Render and stone are smooth; brick gets a bond pattern.
         "wall_is_masonry": wall_mat not in ("render", "plaster", "concrete"),
         "recorded": used,
@@ -273,6 +275,9 @@ def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
         # seen the house says otherwise. Left and right are from the street.
         mirror = (door_side == "right" if door_side else "left" in joined)
 
+        # Upstairs windows of this kind of house sit right under the eaves.
+        head = min(2.35, float(b.get("storey_height") or 2.65) - 0.17)
+
         def put(edge, lvl, centre, w, h, sill, kind="window"):
             (ax, ay), (bx, by) = edge_points(b, edge)
             L = math.hypot(bx - ax, by - ay)
@@ -293,12 +298,17 @@ def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
                     # The hall and stairs run up the open side, and the
                     # big rooms are against the party wall.
                     if lvl == 0 and k == 0:
-                        put(edge, lvl, 0.17, 0.95, 2.08, 0.0, "door")
+                        put(edge, lvl, 0.24, 0.90, 2.08, 0.0, "door")
+                    elif lvl == 0:
+                        put(edge, lvl, 0.24, 0.95, 1.0, 1.1)
                     else:
-                        put(edge, lvl, 0.17, 0.9, 1.0, 1.1)
+                        put(edge, lvl, 0.24, 0.98, 0.98, head - 0.98)
                     if L > 3.6:
-                        put(edge, lvl, 0.65, 2.35, 1.35 if lvl == 0
-                            else 1.2, 0.85 if lvl == 0 else 0.95)
+                        wide = 1.98 if L < 7.5 else 2.35
+                        if lvl == 0:
+                            put(edge, lvl, 0.68, wide, 1.32, 0.98)
+                        else:
+                            put(edge, lvl, 0.68, wide, 0.98, head - 0.98)
                 elif edge == "rear":
                     put(edge, lvl, 0.30, 1.75, 1.2, 0.95)
                     if L > 3.6:
@@ -363,10 +373,10 @@ def best_sun(bld, side_left: bool, lat, lon):
     return best[1], best[2]
 
 
-def _built(solid, plan, openings, *, near, pipes=True, stack=True):
+def _built(solid, plan, openings, *, near, pipes=True, stack=True, look=None):
     """One house, ready for the scene."""
     parts, holes = house_mesh.details(solid, plan, openings, pipes=pipes,
-                                      stack=stack)
+                                      stack=stack, look=look)
     form = house_mesh.roof_form(solid)
     return {"shell": solid_mesh(solid, holes), "parts": parts,
             "planes": form["planes"], "ridges": form["ridges"],
@@ -415,13 +425,16 @@ def _stand(bld, sc, around) -> dict:
         if o["kind"] != "door" or o["edge"] != "front":
             continue
         (ax, ay), (bx, _) = o["quad"][0][:2], o["quad"][1][:2]
+        look = getattr(bld, "materials", None) or {}
         doors = [((ax + bx) / 2.0, sc["blocks"][0])]
         main = sc["plan"][0]
         for side in sc["joined"]:               # next door is the mirror
             line = main["x"] + (main["width"] if side == "right" else 0.0)
             if side in ("left", "right") and around:
                 doors.append((2 * line - doors[0][0], around[0]))
-        for x, h in doors:
+        for i, (x, h) in enumerate(doors):
+            if i == 0 and look.get("front") == "slabs":
+                continue                          # it has a landing instead
             verts, faces = [], []
             for x0, y0, x1, y1, z0, z1 in groundshape.door_steps(
                     x, ay, ground):
@@ -465,7 +478,7 @@ def scene(massing: dict, bld=None) -> dict:
         if not _covered(o, plan)]
     blocks = [_built(s, b, [o for o in openings
                             if o.get("block_id") == b["id"]],
-                     near=True,
+                     near=True, look=look,
                      stack=i == 0 and look.get("chimney") != "no")
               for i, (s, b) in enumerate(zip(solids, plan))]
     xs = [v[0] for b in blocks for v in b["shell"]["verts"]]
@@ -503,7 +516,13 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
     out = []
     joined = set(sc["joined"])
     opposite = {"left": "right", "right": "left"}
-    door_side = (getattr(bld, "materials", None) or {}).get("door_side")
+    look = getattr(bld, "materials", None) or {}
+    door_side = look.get("door_side")
+    # Same builder, so the same windows and stacks; but whatever this house
+    # has done to its own front door, next door has not.
+    look = {k: v for k, v in look.items() if k not in (
+        "door_style", "porch", "chimney_brick", "curtains")}
+    ends = look.get("chimney") == "ends"
     for side in joined & set(opposite):
         w = main["width"]
         x0 = rect[2] if side == "right" else rect[0] - w
@@ -515,7 +534,7 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
         n = max(1, round(float(solid["eaves_m"]) / main["storey_height"]))
         out.append(_built(twin, p, derived_openings(
             [p], {"attached": n}, roof["joined"],
-            opposite.get(door_side)), near=True, stack=False))
+            opposite.get(door_side)), near=True, stack=ends, look=look))
     rings = ((getattr(bld, "setting", None) or {}).get("neighbours") or [])
     from .model import oriented_bbox
     for ring in rings[:limit]:
@@ -541,7 +560,13 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
             up = float(groundshape.at(bld.terrain, [q[0] for q in ring],
                                       [q[1] for q in ring]).mean())
         out.append(_turned(_built(s, p, derived_openings([p], {"n": n}),
-                                  near=False, pipes=False), cx, cy, ang, up))
+                                  near=False, pipes=False, look=look,
+                                  stack=look.get("chimney") != "no"),
+                           cx, cy, ang, up))
+    for h in out:
+        for part in h["parts"]:
+            if part["mat"] == "door":
+                part["mat"] = "doorx"
     return out
 
 
@@ -574,8 +599,9 @@ def screen_look(massing, bld) -> dict:
                 got[1].extend((f[0] + k, f[i] + k, f[i + 1] + k))
     around = context(massing, bld, sc, limit=8)
     ground = _stand(bld, sc, around)
+    g = _garden(massing, bld, sc)
+    ground = _pave(massing, sc, g, ground)
     if ground:
-        g = _garden(massing, bld, sc)
         for mat, quads, lift in (
                 ("road", [r["carriageway"] for r in g["roads"]], 0.10),
                 ("pavement", [p for r in g["roads"]
@@ -618,7 +644,31 @@ def _garden(massing, bld, sc) -> dict:
         mapped, seed_rects=[house_mesh.corners(r)
                             for r in mapped.get("neighbours") or []],
         door_x=(door["quad"][0][0] + door["quad"][1][0]) / 2.0
-        if door else None)
+        if door else None, look=getattr(bld, "materials", None))
+
+
+def _pave(massing, sc, g, ground):
+    """Slabs, landing and steps, where the house is known to have them."""
+    edge_y = g.pop("edge_y")
+    if not g["slabs"]:
+        return ground
+    rect = house_mesh.corners(massing["solids"][0]["ring"])
+    parts, ground, foot = frontage.paved(rect, sc["joined"], edge_y, ground,
+                                         g["steps"],
+                                         [o["quad"] for o in sc["openings"]
+                                          if o["edge"] == "front"
+                                          and o["kind"] != "door"
+                                          and o["quad"][0][2] < 2.0]
+                                         if g["planters"] else ())
+    sc["blocks"][0]["parts"] += parts
+    if foot is not None:                          # path from steps to street
+        side = -1.0 if g["free_left"] else 1.0
+        a, b = sorted((rect[0] if g["free_left"] else rect[2],
+                       (rect[0] if g["free_left"] else rect[2])
+                       + side * frontage.STEPS_W))
+        g["paving"].append([(a, edge_y(a)), (b, edge_y(b)), (b, foot),
+                            (a, foot)])
+    return ground
 
 
 # --------------------------------------------------------- render
@@ -658,7 +708,8 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
         sun_alt, sun_az = s["altitude_deg"], s["azimuth_deg"]
     sc["context"] = context(massing, bld, sc, cam, limit=24)
     around = _garden(massing, bld, sc)
-    around["ground"] = _stand(bld, sc, sc["context"])
+    around["ground"] = _pave(massing, sc, around,
+                             _stand(bld, sc, sc["context"]))
     if around["ground"]:
         # A person stands on the street, wherever the street is.
         under = groundshape.at(around["ground"], *cam["pos"][:2])
@@ -721,7 +772,9 @@ def render(massing: dict, *, out_path: str, bld=None, timeout_s=1800,
         assumed.append("window positions" if told.get("door_side")
                        else "door and window positions")
     assumed.append(("" if told.get("chimney") else "chimney, ")
-                   + "gutters, garden, hedges and trees")
+                   + ("sizes of the paving and steps, back garden and trees"
+                      if told.get("front") == "slabs"
+                      else "gutters, garden, hedges and trees"))
     return {
         "path": out_path,
         "engine": "cycles",

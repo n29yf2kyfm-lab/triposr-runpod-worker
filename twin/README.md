@@ -22,11 +22,13 @@ Typing a house number and postcode needs three things set up once:
    local and works with the network unplugged.
 
 What comes back measured: position, size, storeys, the slope of the ground
-and the roof's shape,
-pitch and height. What does not: window and door layout, brick, tiles,
-chimney and garden. No open source records those, so they are drawn as
-typical, listed under every picture, and set by eye in "Make it match the
-real house".
+and the roof's shape, pitch and height. What does not: window and door
+layout, brick, tiles, chimney and garden. No open source records those, so
+they are drawn as typical, listed under every picture, and set by eye in
+"Make it match the real house": bricks, tiles, sills, window openers,
+curtains, the door and what is round it, chimneys, a slabbed front, steps
+down the side and planters. `frontage.py` lays the slabs and steps on the
+surveyed ground; their sizes are ordinary ones, not measured ones.
 
 ## What is real here
 
@@ -62,7 +64,7 @@ commercial use — see STAGE 0.
     python3 -m unittest twin.test_house         # 73 offline: address, roof, ground, render
     node twin/e2e.js                            # 19 browser E2E
     node twin/e2e_twin.js                       # 55 browser E2E, the editor
-    node twin/e2e_house.js                      # 14 browser E2E, address and render
+    node twin/e2e_house.js                      # 15 browser E2E, address and render
 
 ## Imagery
 

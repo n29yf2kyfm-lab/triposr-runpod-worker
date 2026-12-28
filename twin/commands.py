@@ -341,8 +341,18 @@ class SetLook(Command):
         "roof_material": ("tile", "clay", "slate", "concrete"),
         "door_side": ("left", "right"),
         "door_colour": ("green", "white", "black", "red", "blue", "brown",
-                        "grey"),
-        "chimney": ("yes", "no"),
+                        "oak", "grey"),
+        "door_style": ("half_glass", "panelled"),
+        "porch": ("none", "surround"),
+        "window_style": ("side_vents", "middle_vent"),
+        "sills": ("stone", "brick"),
+        "curtains": ("drapes", "nets"),
+        "chimney": ("yes", "ends", "no"),
+        "chimney_brick": ("matching", "weathered"),
+        "front": ("drive_lawn", "slabs"),
+        # "yes" works the number out from the surveyed ground
+        "side_steps": ("no", "yes") + tuple(str(n) for n in range(3, 13)),
+        "planters": ("no", "yes"),
         "roof_kind": ("gabled", "hipped", "flat"),
     }
 

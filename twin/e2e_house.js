@@ -88,6 +88,13 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   check('a hipped roof stays hipped', hip.value === 'hipped'
         && kind === 'hipped' && !hip.guess, `${kind} ${JSON.stringify(hip)}`);
 
+  await pick('front', 'slabs');
+  const steps = await pick('side_steps', '6');
+  const mats = await page.evaluate(
+    () => window.__twinUI.project.look.meshes.map((m) => m.mat));
+  check('a slabbed front is slabbed on screen too', steps.value === '6'
+        && mats.includes('slab') && !mats.includes('drive'), mats.join());
+
   let sent = null, polls = 0, reply = { available: true, state: 'running' };
   await page.route('**/api/project/*/render', (r) => {
     if (r.request().method() === 'POST') {

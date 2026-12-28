@@ -289,9 +289,19 @@ const LOOK = [
   ['pitch_deg', 'Roof slope', [20, 25, 30, 35, 40, 45, 50].map((d) => [d, `${d}°`])],
   ['roof_material', 'Roof covering', [['tile', 'Brown tile'], ['clay', 'Red clay tile'], ['concrete', 'Grey tile'], ['slate', 'Slate']]],
   ['wall_material', 'Walls', [['red_brick', 'Red brick'], ['brick', 'Dark brick'], ['yellow_brick', 'Yellow brick'], ['render', 'Render'], ['stone', 'Stone']]],
+  ['window_style', 'Window openers', [['side_vents', 'Small ones at the sides'], ['middle_vent', 'Small one in the middle']]],
+  ['sills', 'Window sills', [['stone', 'Stone'], ['brick', 'Brick']]],
   ['door_side', 'Front door', [['left', 'On the left'], ['right', 'On the right']]],
-  ['door_colour', 'Door colour', ['green', 'white', 'black', 'red', 'blue', 'brown', 'grey'].map((c) => [c, c[0].toUpperCase() + c.slice(1)])],
-  ['chimney', 'Chimney', [['yes', 'Yes'], ['no', 'No']]],
+  ['door_colour', 'Door colour', ['green', 'white', 'black', 'red', 'blue', 'brown', 'oak', 'grey'].map((c) => [c, c[0].toUpperCase() + c.slice(1)])],
+  ['door_style', 'Door type', [['half_glass', 'Half glazed'], ['panelled', 'Panelled, small window']]],
+  ['porch', 'Round the door', [['none', 'Plain brick'], ['surround', 'White surround and canopy']]],
+  ['chimney', 'Chimney', [['yes', 'One, shared'], ['ends', 'One at each end'], ['no', 'None']]],
+  ['chimney_brick', 'Chimney brick', [['matching', 'Same as the walls'], ['weathered', 'Old and grey']]],
+  ['curtains', 'Curtains', [['drapes', 'Drawn back'], ['nets', 'Nets']]],
+  ['front', 'Front garden', [['drive_lawn', 'Drive and lawn'], ['slabs', 'All paved in slabs']]],
+  ['side_steps', 'Steps at the side', [['no', 'No'], ['yes', 'Yes, you work out how many']].concat(
+    [3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => [String(n), `${n} steps`]))],
+  ['planters', 'Planters at the front', [['no', 'No'], ['yes', 'Yes']]],
 ];
 function drawLook() {
   const m = project.building.materials || {};
@@ -299,6 +309,9 @@ function drawLook() {
   const party = project.building.party_edges || [];
   const now = Object.assign({
     roof_material: 'tile', wall_material: 'red_brick', chimney: 'yes',
+    window_style: 'side_vents', sills: 'stone', door_style: 'half_glass',
+    porch: 'none', front: 'drive_lawn', side_steps: 'no',
+    planters: 'no', chimney_brick: 'matching', curtains: 'drapes',
     door_colour: 'green', door_side: party.includes('left') ? 'right' : 'left',
   }, m, { roof_kind: roof.kind, pitch_deg: Math.round(roof.pitch_deg || 0) });
   const guess = (k) => (k === 'roof_kind' || k === 'pitch_deg'

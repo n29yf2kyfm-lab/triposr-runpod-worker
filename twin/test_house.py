@@ -11,7 +11,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-from twin import (address, blender, design, geodesy, groundshape,
+from twin import (address, blender, design, frontage, geodesy, groundshape,
                   house_mesh, model,
                   roofshape, setting, sheets, uprn)
 from twin.provenance import CLASS_VERIFIED, Missing, Provenance, Sourced
@@ -753,46 +753,81 @@ class TestMakingItMatch(unittest.TestCase):
         pj.undo()
         self.assertNotIn("wall_material", pj.current().materials)
 
+    def _mats(self, **kw):
+        b = self._set(**kw).current()
+        sc = blender.scene(design.massing(b), b)
+        near = blender.context(design.massing(b), b, sc)[0]
+        return tuple({m: [v for p in h["parts"] if p["mat"] == m
+                          for v in p["verts"]]
+                      for m in {p["mat"] for p in h["parts"]}}
+                     for h in (sc["blocks"][0], near))
+
+    def test_two_chimneys_is_one_each_and_neither_on_the_line(self):
+        ours, theirs = self._mats(chimney="ends", roof_kind="hipped")
+        line = semi().existing().width
+        self.assertLess(max(v[0] for v in ours["pot"]), line - 0.2)
+        self.assertGreater(min(v[0] for v in theirs["pot"]), line + 0.2)
+        shared, none = self._mats(chimney="yes", roof_kind="hipped")
+        xs = [v[0] for v in shared["pot"]]
+        self.assertAlmostEqual(line, (min(xs) + max(xs)) / 2, places=2)
+        self.assertNotIn("pot", none)
+
+    def test_what_is_done_to_our_front_is_not_done_to_next_doors(self):
+        ours, theirs = self._mats(porch="surround", curtains="nets",
+                                  chimney="ends", chimney_brick="weathered")
+        for mat in ("white", "net", "sooty"):
+            self.assertIn(mat, ours)
+            self.assertNotIn(mat, theirs)
+
+    def test_the_drainpipe_is_on_our_own_corner(self):
+        ours, _ = self._mats(roof_kind="hipped")
+        line = semi().existing().width
+        low = [v for v in ours["gutter"] if v[2] < 1.0]
+        self.assertTrue(low)
+        self.assertLess(max(v[0] for v in low), line - 1.0)
+
     def test_nonsense_is_refused_with_the_choices(self):
         from twin import commands
-        for bad in ({}, {"wall_material": "cheese"}, {"windows": "9"}):
+        for bad in ({}, {"wall_material": "cheese"}, {"windows": "9"},
+                    {"side_steps": "99"}):
             with self.assertRaises(commands.CommandError):
                 self._set(**bad)
+
+
+def on_a_hill(fall=0.15, across=0.10):
+    """Ground that drops towards the street and away to the left."""
+    from twin.providers import uk  # noqa: F401  (puts osgb on the path)
+    import osgb
+    b = semi()
+    f = geodesy.LocalFrame(LAT, LON)
+    b.setting = setting.from_map(b, [
+        {"name": "A Street", "kind": "residential", "line": [
+            list(f.to_lonlat(-60, -14)), list(f.to_lonlat(80, -14))]}],
+        [feature(-22, 0, -14, 8)])
+    pts = []
+    for i in range(-60, 61):
+        for j in range(-60, 61):
+            lon, lat = b.to_lonlat(i, j)
+            e, n = osgb.latlon_to_easting_northing(lat, lon)
+            pts.append((e, n))
+    e0, n0 = min(p[0] for p in pts) + 12, min(p[1] for p in pts) + 12
+    dtm = []
+    for i in range(98):
+        for j in range(98):
+            e, n = round(e0) + i + 0.5, round(n0) + j + 0.5
+            la, lo = osgb.easting_northing_to_latlon(e, n)[:2]
+            x, y = b.from_lonlat(lo, la)
+            dtm.append((e, n, 150.0 + fall * y + across * x))
+    assert groundshape.apply(b, sourced({"dsm": dtm, "dtm": dtm})) is not None
+    return b
 
 
 class TestTheGround(unittest.TestCase):
     """"The drive is on a slope," said the user, looking at a picture of
     their house standing on a bowling green."""
 
-    def _on_a_hill(self, fall=0.15, across=0.10):
-        """Ground that drops towards the street and away to the left."""
-        import osgb
-        b = semi()
-        f = geodesy.LocalFrame(LAT, LON)
-        b.setting = setting.from_map(b, [
-            {"name": "A Street", "kind": "residential", "line": [
-                list(f.to_lonlat(-60, -14)), list(f.to_lonlat(80, -14))]}],
-            [feature(-22, 0, -14, 8)])
-        pts = []
-        for i in range(-60, 61):
-            for j in range(-60, 61):
-                lon, lat = b.to_lonlat(i, j)
-                e, n = osgb.latlon_to_easting_northing(lat, lon)
-                pts.append((e, n))
-        e0, n0 = min(p[0] for p in pts) + 12, min(p[1] for p in pts) + 12
-        dtm = []
-        for i in range(98):
-            for j in range(98):
-                e, n = round(e0) + i + 0.5, round(n0) + j + 0.5
-                la, lo = osgb.easting_northing_to_latlon(e, n)[:2]
-                x, y = b.from_lonlat(lo, la)
-                dtm.append((e, n, 150.0 + fall * y + across * x))
-        self.assertIsNotNone(groundshape.apply(b, sourced(
-            {"dsm": dtm, "dtm": dtm})))
-        return b
-
     def test_the_slope_is_measured_and_said(self):
-        b = self._on_a_hill()
+        b = on_a_hill()
         w = b.existing().width
         self.assertAlmostEqual(0, groundshape.at(b.terrain, w / 2, -0.7),
                                delta=0.03)
@@ -804,11 +839,11 @@ class TestTheGround(unittest.TestCase):
                             for n in b.notes), b.notes)
 
     def test_level_ground_is_not_called_a_slope(self):
-        b = self._on_a_hill(fall=0.005, across=0.0)
+        b = on_a_hill(fall=0.005, across=0.0)
         self.assertFalse([n for n in b.notes if "ground falls" in n])
 
     def test_the_house_stands_on_it_and_is_not_buried_by_it(self):
-        b = self._on_a_hill()
+        b = on_a_hill()
         s = blender.specification(design.massing(b), out_path="x", bld=b)
         g = s["setting"]["ground"]
         blk = b.existing()
@@ -828,7 +863,7 @@ class TestTheGround(unittest.TestCase):
                                delta=0.02)
 
     def test_next_door_is_at_its_own_level(self):
-        b = self._on_a_hill()
+        b = on_a_hill()
         s = blender.specification(design.massing(b), out_path="x", bld=b)
         other = min(s["scene"]["context"],
                     key=lambda h: min(p[0] for p in h["ring"]))
@@ -845,7 +880,7 @@ class TestTheGround(unittest.TestCase):
         self.assertEqual([], groundshape.door_steps(1.0, 0.0, None))
 
     def test_the_screen_gets_the_same_ground(self):
-        b = self._on_a_hill()
+        b = on_a_hill()
         look = blender.screen_look(design.massing(b), b)
         self.assertAlmostEqual(
             groundshape.at(b.terrain, 3, -9),
@@ -854,6 +889,63 @@ class TestTheGround(unittest.TestCase):
         flat = semi()
         self.assertIsNone(blender.screen_look(
             design.massing(flat), flat)["ground"])
+
+
+class TestAPavedFront(unittest.TestCase):
+    """Slabs from wall to kerb, with steps down the side of them."""
+
+    def _paved(self, b, **kw):
+        b.materials = dict(b.materials or {}, front="slabs", **kw)
+        s = blender.specification(design.massing(b), out_path="x", bld=b)
+        parts = {}
+        for p in s["scene"]["blocks"][0]["parts"]:
+            parts.setdefault(p["mat"], []).append(p)
+        return s, parts
+
+    def test_grass_never_grows_through_it(self):
+        for fall, across in ((0.15, 0.10), (0.15, -0.1), (0.02, 0.0),
+                             (-0.12, 0.05)):        # the last: road is higher
+            b = on_a_hill(fall, across)
+            s, parts = self._paved(b, side_steps="yes")
+            g = s["setting"]["ground"]
+            under = [(round(z - groundshape.at(g, x, y), 3), (x, y, z))
+                     for p in parts["joint"] for x, y, z in p["verts"] + [
+                         tuple(sum(p["verts"][i][k] for i in f) / 4
+                               for k in range(3)) for f in p["faces"]]]
+            self.assertGreater(min(under)[0], -0.001, (fall, across))
+            wide = b.existing().width             # next door keeps theirs
+            self.assertFalse([q for q in s["setting"]["drive"]
+                              if min(x for x, _ in q) < wide])
+
+    def test_it_is_the_number_of_steps_they_counted(self):
+        for n in ("4", "8"):
+            b = on_a_hill()
+            top, rise = -0.03, frontage.RISER
+            _, parts = self._paved(b, side_steps=n)
+            zs = {round(v[2], 3) for p in parts["slab"] for v in p["verts"]
+                  if v[0] < -0.05 and v[1] < -0.5}
+            treads = [k for k in range(1, 14)
+                      if round(top - rise * k, 3) in zs]
+            self.assertEqual(list(range(1, int(n))), treads)
+
+    def test_level_ground_gets_slabs_on_top_of_it_and_no_steps(self):
+        b = semi()
+        f = geodesy.LocalFrame(LAT, LON)
+        b.setting = setting.from_map(b, [
+            {"name": "A Street", "kind": "residential", "line": [
+                list(f.to_lonlat(-60, -14)), list(f.to_lonlat(80, -14))]}],
+            [])
+        s, parts = self._paved(b, side_steps="8", planters="yes")
+        self.assertIsNone(s["setting"]["ground"])
+        self.assertGreaterEqual(
+            min(v[2] for p in parts["joint"] for v in p["verts"]), 0.0)
+        self.assertNotIn("timber", parts)
+        self.assertIn("planter", parts)
+
+    def test_its_sizes_are_still_owned_up_to(self):
+        b = on_a_hill()
+        self.assertFalse(setting.garden(
+            (0, 0, 6, 7), ["right"], b.setting)["slabs"])
 
 
 class TestTheSetting(unittest.TestCase):
