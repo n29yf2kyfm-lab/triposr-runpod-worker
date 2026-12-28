@@ -23,7 +23,10 @@ Missing with the reason, and the UI offers the draw-it-yourself path.
 from __future__ import annotations
 
 import json
+import math
 import os
+import queue
+import threading
 import time
 
 import requests
@@ -46,6 +49,14 @@ MIN_INTERVAL = float(os.environ.get("TWIN_OVERPASS_INTERVAL", "1.1"))
 # OSM tracing accuracy against aerial imagery. Stated, not guessed at
 # render time: the map draws a tolerance band from this number.
 FOOTPRINT_ACCURACY_M = 3.0
+HEDGE_S = 5.0              # how long before a second mirror is asked too
+
+_STREETS = ("residential|unclassified|tertiary|secondary|primary|trunk|"
+            "living_street|pedestrian")
+# One neighbourhood, one question. The box is snapped to a grid, so every
+# house in the street asks the same thing and only the first one waits.
+CELL_LAT, CELL_LON = 0.002, 0.0034                   # about 220 m
+EDGE_LAT, EDGE_LON = 0.0009, 0.0015                  # about 100 m
 
 _QUERY = """[out:json][timeout:{timeout}];
 (way["building"]({s},{w},{n},{e});
@@ -73,32 +84,60 @@ class OverpassProvider(Provider):
         self.cache = cache or cache_mod.default()
         self.session = session or requests.Session()
         self._live_mirror = None
+        self._guard, self._asking = threading.Lock(), {}
 
     def _post(self, query: str, timeout=45):
+        """The answer, from the cache if anybody has asked before. Two
+        people asking the same thing at once share one request."""
+        with self._guard:
+            turn = self._asking.setdefault(query, threading.Lock())
+        with turn:
+            return self._fetch(query, timeout)
+
+    def _fetch(self, query, timeout):
         key = cache_mod.Cache.key(self.name, query)
         hit = self.cache.get(key)
         if hit is not None:
             return hit, True
         order = ([self._live_mirror] if self._live_mirror else []) + \
                 [m for m in MIRRORS if m != self._live_mirror]
-        last = None
-        # The public mirrors drop connections under load and are fine a
-        # second later, so go round twice before calling it a failure.
-        for i, mirror in enumerate(order * 2):
-            if i == len(order):
-                time.sleep(1.5)
+        # The public mirrors are volunteers: one may take 20 s while
+        # another answers in 2, and they drop connections under load. So
+        # if one is slow, a second is asked as well (never more than two
+        # at once) and the first answer wins; round twice before failing.
+        todo, live, last = order * 2, 0, None
+        answers = queue.Queue()
+
+        def ask(mirror):
             try:
-                self.cache.throttle(self.name, MIN_INTERVAL)
                 r = self.session.post(mirror, data={"data": query},
                                       headers={"User-Agent": UA},
                                       timeout=timeout)
                 r.raise_for_status()
-                data = r.json()
+                answers.put((mirror, r.json(), None))
+            except Exception as e:                # try the next mirror
+                answers.put((mirror, None, e))
+        while todo or live:
+            if todo and live < 2:
+                if len(todo) == len(order):
+                    time.sleep(1.5)
+                self.cache.throttle(self.name, MIN_INTERVAL)
+                threading.Thread(target=ask, args=(todo.pop(0),),
+                                 daemon=True).start()
+                live += 1
+            try:
+                mirror, data, err = answers.get(
+                    timeout=HEDGE_S if todo and live < 2 else timeout + 5)
+            except queue.Empty:
+                if todo and live < 2:
+                    continue
+                break
+            live -= 1
+            if err is None:
                 self._live_mirror = mirror
                 self.cache.put(key, self.name, LICENCE, data, ttl=14 * 86400)
                 return data, False
-            except Exception as e:                # try the next mirror
-                last = e
+            last = err
         raise RuntimeError(
             f"all {len(order)} Overpass mirrors failed; last: {last}")
 
@@ -124,6 +163,45 @@ class OverpassProvider(Provider):
             ring.append(ring[0])
         return ring
 
+    def street(self, lat, lon):
+        """{features, roads}: the buildings and streets round a point, in
+        one request instead of three."""
+        s = math.floor(lat / CELL_LAT) * CELL_LAT - EDGE_LAT
+        w = math.floor(lon / CELL_LON) * CELL_LON - EDGE_LON
+        box = (f"({s:.5f},{w:.5f},{s + CELL_LAT + 2 * EDGE_LAT:.5f},"
+               f"{w + CELL_LON + 2 * EDGE_LON:.5f})")
+        q = (f'[out:json][timeout:45];(way["building"]{box};'
+             f'relation["building"]["type"="multipolygon"]{box};'
+             f'way["highway"~"^({_STREETS})$"]{box};);out body geom;')
+        try:
+            data, cached = self._post(q)
+        except Exception as e:
+            return transport_missing(self.name, "building", e)
+        els = data.get("elements", [])
+        feats = self._features(
+            [el for el in els if "building" in (el.get("tags") or {})], cached)
+        if not feats:
+            return Missing("no buildings mapped here in OpenStreetMap",
+                           asked=(self.name,),
+                           detail="Trace the outline on the map instead.")
+        return sourced(
+            {"features": feats, "roads": self._lines(
+                [el for el in els if "highway" in (el.get("tags") or {})
+                 and "building" not in el["tags"]])},
+            Provenance(
+                source_provider=self.name, source_dataset="openstreetmap",
+                source_identifier=f"bbox/{w:.5f},{s:.5f}", licence=LICENCE,
+                accuracy_m=FOOTPRINT_ACCURACY_M, confidence=0.8,
+                processing_method="Overpass building and highway query"),
+            CLASS_VERIFIED)
+
+    @staticmethod
+    def _lines(elements):
+        return [{"name": (el.get("tags") or {}).get("name"),
+                 "kind": (el.get("tags") or {}).get("highway"),
+                 "line": [[p["lon"], p["lat"]] for p in el["geometry"]]}
+                for el in elements if el.get("geometry")]
+
     def roads(self, west, south, east, north):
         """[{name, kind, line: [[lon, lat], ...]}]: the streets a house
         could front. Footpaths and service alleys are left out, because
@@ -131,18 +209,13 @@ class OverpassProvider(Provider):
         if (east - west) * (north - south) > 0.0025:
             return Missing("area too large for a road query",
                            asked=(self.name,))
-        q = (f'[out:json][timeout:45];way["highway"~"^(residential|'
-             f'unclassified|tertiary|secondary|primary|trunk|'
-             f'living_street|pedestrian)$"]'
+        q = (f'[out:json][timeout:45];way["highway"~"^({_STREETS})$"]'
              f'({south},{west},{north},{east});out tags geom;')
         try:
             data, cached = self._post(q)
         except Exception as e:
             return transport_missing(self.name, "roads", e)
-        out = [{"name": (el.get("tags") or {}).get("name"),
-                "kind": (el.get("tags") or {}).get("highway"),
-                "line": [[p["lon"], p["lat"]] for p in el["geometry"]]}
-               for el in data.get("elements", []) if el.get("geometry")]
+        out = self._lines(data.get("elements", []))
         if not out:
             return Missing("no street is mapped here", asked=(self.name,))
         return sourced(out, Provenance(
@@ -152,25 +225,9 @@ class OverpassProvider(Provider):
             confidence=0.8,
             processing_method="Overpass highway query"), CLASS_VERIFIED)
 
-    def buildings(self, west, south, east, north):
-        if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
-            return Missing("bbox is not on the earth", asked=(self.name,),
-                           detail=f"{west},{south},{east},{north}")
-        # A wide bbox asks a volunteer server for a city. Refuse rather
-        # than issue it: the policy limit is real and the UI has no use
-        # for ten thousand footprints at once.
-        if (east - west) * (north - south) > 0.0025:      # ~ 0.05 deg square
-            return Missing(
-                "area too large for a footprint query",
-                asked=(self.name,),
-                detail="Zoom in: buildings load below about a 3 km box.")
-        q = _QUERY.format(s=south, w=west, n=north, e=east, timeout=45)
-        try:
-            data, cached = self._post(q)
-        except Exception as e:
-            return transport_missing(self.name, "building", e)
+    def _features(self, elements, cached):
         feats = []
-        for el in data.get("elements", []):
+        for el in elements:
             tags = el.get("tags", {}) or {}
             if el.get("type") == "way":
                 ring = self._ring(el.get("geometry"))
@@ -222,6 +279,26 @@ class OverpassProvider(Provider):
                     "provenance": self._prov(el, cached).as_dict(),
                 },
             })
+        return feats
+
+    def buildings(self, west, south, east, north):
+        if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+            return Missing("bbox is not on the earth", asked=(self.name,),
+                           detail=f"{west},{south},{east},{north}")
+        # A wide bbox asks a volunteer server for a city. Refuse rather
+        # than issue it: the policy limit is real and the UI has no use
+        # for ten thousand footprints at once.
+        if (east - west) * (north - south) > 0.0025:      # ~ 0.05 deg square
+            return Missing(
+                "area too large for a footprint query",
+                asked=(self.name,),
+                detail="Zoom in: buildings load below about a 3 km box.")
+        q = _QUERY.format(s=south, w=west, n=north, e=east, timeout=45)
+        try:
+            data, cached = self._post(q)
+        except Exception as e:
+            return transport_missing(self.name, "building", e)
+        feats = self._features(data.get("elements", []), cached)
         if not feats:
             return Missing(
                 "no buildings mapped here in OpenStreetMap",

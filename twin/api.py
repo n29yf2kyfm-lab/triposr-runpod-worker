@@ -21,6 +21,7 @@ import math
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
@@ -203,11 +204,17 @@ def _house(postcode, number):
 def _surroundings(lat, lon):
     """(roads, buildings) near a point. Optional: a house still builds
     without them, it just does not know which side is the front."""
+    got = _registry.street(lat, lon)
+    if not got:
+        return [], []
     dlat, dlon = 0.0008, 0.0013
-    box = (lon - dlon, lat - dlat, lon + dlon, lat + dlat)
-    roads, near = _registry.roads(*box), _registry.buildings(*box)
-    return (roads.value if roads else [],
-            near.value["features"] if near else [])
+
+    def close(points):
+        return any(abs(p[1] - lat) < dlat and abs(p[0] - lon) < dlon
+                   for p in points)
+    return (got.value["roads"],
+            [f for f in got.value["features"]
+             if close([geodesy.centroid(f["geometry"])])])
 
 
 @app.get("/api/reverse")
@@ -343,16 +350,22 @@ def create_project():
         feature = sel.value
         addr = _registry.reverse(lat, lon)
         label = addr.value.get("label") if addr else None
-    lidar = _registry.elevation(lat, lon, country="GB")
-    roads, near = _surroundings(lat, lon)
+    # Three services that do not depend on each other: ask them together.
+    with ThreadPoolExecutor(3) as pool:
+        lidar = pool.submit(_registry.elevation, lat, lon, country="GB")
+        surface = pool.submit(_registry.surface, lat, lon, country="GB")
+        around = pool.submit(_surroundings, lat, lon)
+        lidar, surface = lidar.result(), surface.result()
+        roads, near = around.result()
     bld = model_mod.from_footprint(
         feature, lidar=(lidar.value if lidar else None), address=label,
         survey=survey, attached=attached,
-        front_bearing=model_mod.street_side(feature, roads))
+        front_bearing=model_mod.street_side(
+            feature, roads, str(body.get("number") or "")))
     bld.setting = setting_mod.from_map(
         bld, roads, [f for f in near if f.get("id") != feature.get("id")])
     if lidar:
-        roofshape_mod.apply(bld, _registry.surface(lat, lon, country="GB"))
+        roofshape_mod.apply(bld, surface)
     pj = cmd_mod.Project(bld)
     _projects[pj.id] = pj
     return jsonify(_state(pj))

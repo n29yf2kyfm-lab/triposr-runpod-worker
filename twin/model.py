@@ -576,13 +576,18 @@ def surveyed_rectangle(survey):
     return round(w, 3), round(d, 3)
 
 
-def street_side(feature, roads):
+def street_side(feature, roads, typed=""):
     """Compass bearing from a building to the street it fronts, or None.
 
-    The nearest point of the nearest road, from the building's centre.
+    The nearest point of the nearest road, from the building's centre. If
+    the street was typed with the address, only that street counts: a
+    corner house is often nearer to the side road than to its own.
     """
     if not roads:
         return None
+    said = str(typed).lower()
+    roads = [r for r in roads if r.get("name")
+             and r["name"].lower() in said] or roads
     lon, lat = geodesy.centroid(feature["geometry"])[:2]
     f = geodesy.LocalFrame(lat, lon)
     best = None
@@ -654,12 +659,29 @@ def from_footprint(feature, *, lidar=None, address=None, storey_height=None,
     if w > d:
         w, d = d, w
         ang += math.pi / 2
-    if front_bearing is not None:
+    next_door = [[f.to_m(p[0], p[1]) for p in r] for r in attached]
+
+    def off(k):
+        if front_bearing is None:
+            return (0, 2, 1, 3).index(k)
         # The front looks along local -y, i.e. at bearing + 180.
-        def off(k):
-            faces = -math.degrees(ang + k * math.pi / 2) + 180.0
-            return abs((faces - front_bearing + 180.0) % 360.0 - 180.0)
-        k = min(range(4), key=off)
+        faces = -math.degrees(ang + k * math.pi / 2) + 180.0
+        return abs((faces - front_bearing + 180.0) % 360.0 - 180.0)
+
+    def shared(k):
+        """Is this side against next door? Then it is nobody's front."""
+        a = ang + k * math.pi / 2
+        run, out = (d, w) if k % 2 else (w, d)
+        hits = 0
+        for t in (-0.25, 0.0, 0.25):
+            x = cx + run * t * math.cos(a) + (out / 2 + 0.4) * math.sin(a)
+            y = cy + run * t * math.sin(a) - (out / 2 + 0.4) * math.cos(a)
+            hits += any(geodesy.point_in_polygon(
+                x, y, {"type": "Polygon", "coordinates": [r]})
+                for r in next_door)
+        return hits >= 2
+    if front_bearing is not None or next_door:
+        k = min(range(4), key=lambda k: (shared(k), off(k)))
         ang += k * math.pi / 2
         if k % 2:
             w, d = d, w

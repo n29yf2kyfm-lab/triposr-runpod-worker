@@ -84,6 +84,9 @@ class Registry:
     def buildings(self, west, south, east, north, country=None):
         return self._try("buildings", country, west, south, east, north)
 
+    def street(self, lat, lon, country=None):
+        return self._try("street", country, lat, lon)
+
     def roads(self, west, south, east, north, country=None):
         return self._try("roads", country, west, south, east, north)
 

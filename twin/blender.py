@@ -131,6 +131,10 @@ _WALL = {
     "wood": (0.25, 0.15, 0.08),
     "timber": (0.25, 0.15, 0.08),
 }
+_DOOR = {"green": (0.022, 0.050, 0.040), "white": (0.74, 0.74, 0.72),
+         "black": (0.012, 0.012, 0.013), "red": (0.19, 0.016, 0.014),
+         "blue": (0.018, 0.045, 0.125), "brown": (0.085, 0.038, 0.018),
+         "grey": (0.10, 0.11, 0.12)}
 _ROOF = {
     "tile": (0.105, 0.062, 0.046),
     "tiles": (0.105, 0.062, 0.046),
@@ -200,7 +204,7 @@ def palette(bld) -> dict:
         used["windows"] = "uPVC, from the energy survey"
     return {
         "frame_rgb": [0.80, 0.80, 0.78],
-        "door_rgb": [0.022, 0.050, 0.040],
+        "door_rgb": list(_DOOR.get(m.get("door_colour"), _DOOR["green"])),
         "wall_rgb": list(wall),
         "roof_rgb": list(roof),
         # Render and stone are smooth; brick gets a bond pattern.
@@ -251,7 +255,7 @@ def opening_quads(blocks, openings, inset=house_mesh.REVEAL_M):
     return out
 
 
-def derived_openings(blocks, storeys_by_block, joined=()):
+def derived_openings(blocks, storeys_by_block, joined=(), door_side=None):
     """Where a house this size usually has its door and windows.
 
     INDICATIVE AND LABELLED AS SUCH: no public record says where a
@@ -262,7 +266,9 @@ def derived_openings(blocks, storeys_by_block, joined=()):
     joined = set(joined)
     for k, b in enumerate(blocks):
         n = max(1, int(storeys_by_block.get(b["id"], 2)))
-        mirror = "left" in joined
+        # The door is on the open side of a pair unless somebody who has
+        # seen the house says otherwise. Left and right are from the street.
+        mirror = (door_side == "right" if door_side else "left" in joined)
 
         def put(edge, lvl, centre, w, h, sill, kind="window"):
             (ax, ay), (bx, by) = edge_points(b, edge)
@@ -401,12 +407,15 @@ def scene(massing: dict, bld=None) -> dict:
     recorded = [o.as_dict() if hasattr(o, "as_dict") else dict(o)
                 for o in (getattr(bld, "openings", None) or [])]
     joined = tuple((solids[0].get("roof") or {}).get("joined") or ())
+    look = getattr(bld, "materials", None) or {}
     openings = recorded or [
-        o for o in derived_openings(plan, storeys, joined)
+        o for o in derived_openings(plan, storeys, joined,
+                                    look.get("door_side"))
         if not _covered(o, plan)]
     blocks = [_built(s, b, [o for o in openings
                             if o.get("block_id") == b["id"]],
-                     near=True, stack=i == 0)
+                     near=True,
+                     stack=i == 0 and look.get("chimney") != "no")
               for i, (s, b) in enumerate(zip(solids, plan))]
     xs = [v[0] for b in blocks for v in b["shell"]["verts"]]
     ys = [v[1] for b in blocks for v in b["shell"]["verts"]]
@@ -443,6 +452,7 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
     out = []
     joined = set(sc["joined"])
     opposite = {"left": "right", "right": "left"}
+    door_side = (getattr(bld, "materials", None) or {}).get("door_side")
     for side in joined & set(opposite):
         w = main["width"]
         x0 = rect[2] if side == "right" else rect[0] - w
@@ -453,7 +463,8 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
         p = _plan(twin, "attached")
         n = max(1, round(float(solid["eaves_m"]) / main["storey_height"]))
         out.append(_built(twin, p, derived_openings(
-            [p], {"attached": n}, roof["joined"]), near=True, stack=False))
+            [p], {"attached": n}, roof["joined"],
+            opposite.get(door_side)), near=True, stack=False))
     rings = ((getattr(bld, "setting", None) or {}).get("neighbours") or [])
     from .model import oriented_bbox
     for ring in rings[:limit]:
@@ -620,12 +631,15 @@ def render(massing: dict, *, out_path: str, bld=None, timeout_s=1800,
         raise NotAvailable(f"Blender failed to render: {tail}")
     if not os.path.exists(out_path):
         raise NotAvailable("Blender reported success but wrote no file")
+    told = getattr(bld, "materials", None) or {}
     assumed = assumed_shape(bld)
     assumed += [f"{w[:-1] if w == 'walls' else w} material"
                 for w in pal["assumed"]]
     if sc["opening_source"] == "derived":
-        assumed.append("door and window positions")
-    assumed.append("chimney, gutters, garden, hedges and trees")
+        assumed.append("window positions" if told.get("door_side")
+                       else "door and window positions")
+    assumed.append(("" if told.get("chimney") else "chimney, ")
+                   + "gutters, garden, hedges and trees")
     return {
         "path": out_path,
         "engine": "cycles",

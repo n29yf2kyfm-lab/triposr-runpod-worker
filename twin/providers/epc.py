@@ -152,6 +152,11 @@ class EPCRegister:
             rows = self._get("domestic/search",
                              {"postcode": postcode, "page_size": 200})
         except Exception as e:
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            if code == 400:
+                return Missing(f"{postcode} is not a postcode the energy "
+                               "register knows", asked=ASKED,
+                               detail="Check the postcode and try again.")
             return transport_missing(self.name, "energy survey", e)
         mine = [r for r in rows or [] if want
                 and house_key(r.get("addressLine1")) == want]

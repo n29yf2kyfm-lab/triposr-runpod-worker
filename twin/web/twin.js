@@ -282,7 +282,46 @@ function drawTrust() {
   }
 }
 
+/* What nobody recorded and only somebody looking at the house can say.
+ * Each row shows the model's present answer, and whether it is a guess. */
+const LOOK = [
+  ['roof_kind', 'Roof', [['gabled', 'Gable ends'], ['hipped', 'Hipped (slopes all round)'], ['flat', 'Flat']]],
+  ['pitch_deg', 'Roof slope', [20, 25, 30, 35, 40, 45, 50].map((d) => [d, `${d}°`])],
+  ['roof_material', 'Roof covering', [['tile', 'Brown tile'], ['clay', 'Red clay tile'], ['concrete', 'Grey tile'], ['slate', 'Slate']]],
+  ['wall_material', 'Walls', [['red_brick', 'Red brick'], ['brick', 'Dark brick'], ['yellow_brick', 'Yellow brick'], ['render', 'Render'], ['stone', 'Stone']]],
+  ['door_side', 'Front door', [['left', 'On the left'], ['right', 'On the right']]],
+  ['door_colour', 'Door colour', ['green', 'white', 'black', 'red', 'blue', 'brown', 'grey'].map((c) => [c, c[0].toUpperCase() + c.slice(1)])],
+  ['chimney', 'Chimney', [['yes', 'Yes'], ['no', 'No']]],
+];
+function drawLook() {
+  const m = project.building.materials || {};
+  const roof = (project.building.blocks[0] || {}).roof || {};
+  const party = project.building.party_edges || [];
+  const now = Object.assign({
+    roof_material: 'tile', wall_material: 'red_brick', chimney: 'yes',
+    door_colour: 'green', door_side: party.includes('left') ? 'right' : 'left',
+  }, m, { roof_kind: roof.kind, pitch_deg: Math.round(roof.pitch_deg || 0) });
+  const guess = (k) => (k === 'roof_kind' || k === 'pitch_deg'
+    ? roof.classification === 'estimated' : !m[k]);
+  $('look').innerHTML = LOOK.map(([k, name, opts]) => {
+    const have = opts.some(([v]) => String(v) === String(now[k]));
+    const all = have ? opts : [[now[k], String(now[k])], ...opts];
+    return `<div class="kv"><span>${name}${guess(k)
+      ? ' <span style="color:#e2a33a">guess</span>' : ''}</span>`
+      + `<select data-look="${k}">` + all.map(([v, t]) =>
+        `<option value="${esc(v)}"${String(v) === String(now[k])
+          ? ' selected' : ''}>${esc(t)}</option>`).join('')
+      + '</select></div>';
+  }).join('');
+  for (const s of $('look').querySelectorAll('select')) {
+    s.onchange = () => send({
+      kind: 'set_look',
+      [s.dataset.look]: s.dataset.look === 'pitch_deg' ? +s.value : s.value });
+  }
+}
+
 function drawSummary() {
+  drawLook();
   drawTrust();
   const m = project.building.measurements;
   const rows = [

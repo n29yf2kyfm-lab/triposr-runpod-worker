@@ -19,6 +19,16 @@ from twin.providers import epc
 LAT, LON = 52.5, -2.0
 
 
+OS_PAIRS = [
+    (50.2975049, -3.8481684, 268464.62, 45808.26),
+    (51.4938592, -0.2014372, 524954.0, 178746.0),
+    (52.45034, 1.5811638, 643436.0, 289627.0),
+    (53.7522833, -1.3897591, 440336.86, 428605.95),
+    (55.9058844, -3.5653207, 302237.0, 669194.0),
+    (57.4713561, -4.1689917, 270017.0, 844422.0),
+]
+
+
 def sourced(v):
     return Sourced(v, Provenance(source_provider="test", source_dataset="t",
                                  licence="ogl-3.0"), CLASS_VERIFIED)
@@ -141,11 +151,80 @@ class TestEnergySurvey(unittest.TestCase):
         self.assertFalse(got)
         self.assertIn("more than one home", got.reason)
 
+    def test_a_postcode_that_does_not_exist_is_said_plainly(self):
+        """It answered "HTTPError: 400 Client Error" and a web address."""
+        import requests
+        no = requests.HTTPError("400 Client Error",
+                                response=mock.Mock(status_code=400))
+        reg = epc.EPCRegister(cache=NoCache())
+        with mock.patch.dict(os.environ, {epc.KEY_ENV: "k"}), \
+                mock.patch.object(reg, "_get", side_effect=no):
+            got = reg.survey("ZZ1 1ZZ", "9")
+        self.assertIn("ZZ1 1ZZ is not a postcode", got.reason)
+        self.assertNotIn("HTTPError", got.reason + got.detail)
+
     def test_no_key_says_what_to_do_instead(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             got = epc.EPCRegister(cache=NoCache()).survey("AB1 2CD", "9")
         self.assertFalse(got)
         self.assertIn("tap the house", got.detail)
+
+
+class TestAskingTheMapServer(unittest.TestCase):
+    """Three questions in a row to one slow volunteer server made a new
+    address take over a minute."""
+
+    def _provider(self, wait):
+        import time
+        from twin.providers import overpass
+        calls = []
+        ring = [{"lat": LAT + a, "lon": LON + b} for a, b in
+                ((0, 0), (0, 1e-4), (1e-4, 1e-4), (1e-4, 0), (0, 0))]
+
+        def post(url, data=None, **_):
+            calls.append((url, data["data"]))
+            delay = wait(len(calls))
+            if delay is None:
+                raise OSError("reset")
+            time.sleep(delay)
+            return mock.Mock(raise_for_status=lambda: None, json=lambda: {
+                "elements": [
+                    {"type": "way", "id": 1, "tags": {"building": "yes"},
+                     "geometry": ring},
+                    {"type": "way", "id": 2, "geometry": ring[:2],
+                     "tags": {"highway": "residential", "name": "A St"}}]})
+        self.enterContext(mock.patch.object(overpass, "HEDGE_S", 0.05))
+        self.enterContext(mock.patch.object(overpass, "MIN_INTERVAL", 0))
+        cache = NoCache()
+        cache.throttle = lambda *a: None
+        return overpass.OverpassProvider(
+            cache=cache, session=mock.Mock(post=post)), calls
+
+    def test_one_question_gets_the_houses_and_the_street(self):
+        p, calls = self._provider(lambda n: 0)
+        got = p.street(LAT, LON)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(["way/1"], [x["id"] for x in got.value["features"]])
+        self.assertEqual(["A St"], [r["name"] for r in got.value["roads"]])
+
+    def test_the_whole_street_asks_the_same_question(self):
+        p, calls = self._provider(lambda n: 0)
+        p.street(LAT + 0.0002, LON + 0.0002)
+        p.street(LAT + 0.0009, LON - 0.0009)
+        self.assertEqual(calls[0][1], calls[1][1])      # so it is cached
+
+    def test_a_slow_server_does_not_hold_everything_up(self):
+        import time
+        p, calls = self._provider(lambda n: 3 if n == 1 else 0)
+        t = time.monotonic()
+        self.assertTrue(p.street(LAT, LON))
+        self.assertLess(time.monotonic() - t, 1.0)
+        self.assertEqual(2, len({u for u, _ in calls}))
+
+    def test_a_dropped_connection_moves_on_at_once(self):
+        p, calls = self._provider(lambda n: None if n == 1 else 0)
+        self.assertTrue(p.street(LAT, LON))
+        self.assertEqual(2, len(calls))
 
 
 class FakeIndex:
@@ -170,7 +249,7 @@ class FakeIndex:
 class TestOneHomeOutOfAPair(unittest.TestCase):
     def _find(self, points, outline=(0, 0, 13.6, 7.94), uprn=101, **facts):
         reg = mock.Mock()
-        reg.buildings.return_value = sourced(
+        reg.street.return_value = sourced(
             {"features": [feature(40, 0, 50, 8, "way/2"), feature(*outline)]})
         register = mock.Mock()
         register.survey.return_value = sourced(dict(SURVEY, uprn=uprn, **facts))
@@ -269,9 +348,30 @@ class TestSurveyedSize(unittest.TestCase):
             road = [{"line": [list(f.to_lonlat(*a)), list(f.to_lonlat(*b))]}]
             got = model.street_side(feature(0, 0, 6.8, 7.94), road)
             self.assertAlmostEqual(bearing, got, delta=1)
-            bld = semi(front_bearing=got)
+            bld = semi(front_bearing=got, attached=[])
             self.assertAlmostEqual(bearing, (bld.bearing_deg + 180) % 360,
                                    delta=1)
+
+    def test_a_shared_wall_is_never_the_front(self):
+        """Number 5 opened with its front door in the party wall, because
+        the side road was the nearer one."""
+        for fb in (90.0, 60.0, 120.0, None):
+            b = semi(front_bearing=fb)            # next door is to the east
+            self.assertEqual(1, len(b.party_edges))
+            self.assertNotIn("front", b.party_edges, fb)
+
+    def test_the_street_you_typed_beats_the_nearer_one(self):
+        f = geodesy.LocalFrame(LAT, LON)
+
+        def road(name, a, b):
+            return {"name": name, "line": [list(f.to_lonlat(*a)),
+                                           list(f.to_lonlat(*b))]}
+        roads = [road("Side Road", (12, -50), (12, 60)),
+                 road("High Street", (-50, -20), (60, -20))]
+        house = feature(0, 0, 6.8, 7.94)
+        self.assertAlmostEqual(90, model.street_side(house, roads), delta=1)
+        self.assertAlmostEqual(180, model.street_side(
+            house, roads, "9 high street"), delta=1)
 
     def test_floor_area_is_the_inside_and_matches_the_assessor(self):
         """The schedule printed the OUTSIDE area as internal: 93 m2 for
@@ -299,17 +399,24 @@ class TestSurveyedSize(unittest.TestCase):
 
 
 class TestMeasuredRoof(unittest.TestCase):
-    def _points(self, kind, along, pitch, w=13.6, d=7.9):
+    """The user looked at the real house and it was not the one drawn: the
+    roof was assumed gabled and the aircraft had measured it hipped."""
+
+    def _points(self, kind, along, pitch, w=13.6, d=7.9, at=(0, 0),
+                mess=False):
+        """What the survey sees: roof, garden round it, and rubbish."""
         rnd, t = random.Random(1), math.tan(math.radians(pitch))
         out = []
-        for i in range(14):
-            for j in range(9):
-                x, y = i * 0.98, j * 1.0
+        for i in range(-3, 18):
+            for j in range(-3, 12):
+                x, y = i * 0.98 + 0.3, j * 1.0 + 0.2
                 rx, ry = min(x, w - x), min(y, d - y)
                 h = (min(rx, ry) if kind == "hipped"
                      else ry if along == "x" else rx)
-                out.append((x, y, 155.1 + h * t + rnd.gauss(0, 0.12)
-                            + (1.2 if rnd.random() < 0.02 else 0)))
+                z = 155.0 + h * t if min(rx, ry) > 0 else 150.0
+                if mess and rnd.random() < 0.08:
+                    z += rnd.choice((1.2, 2.5, -4.0))   # stack, tree, gap
+                out.append((x + at[0], y + at[1], z + rnd.gauss(0, 0.12)))
         return out
 
     def test_it_recovers_a_roof_it_was_not_told(self):
@@ -320,21 +427,143 @@ class TestMeasuredRoof(unittest.TestCase):
             self.assertEqual((kind, along), (got["kind"], got["ridge_along"]))
             self.assertAlmostEqual(pitch, got["pitch_deg"], delta=2.0)
 
+    def test_the_map_and_the_aircraft_need_not_agree(self):
+        """Real outlines are a metre or two out and real roofs have
+        chimneys; the first version refused all six houses it was tried
+        on because the test roofs had neither."""
+        for kind in ("gabled", "hipped"):
+            got = roofshape.fit(
+                (0, 0, 13.6, 7.9),
+                self._points(kind, "x", 36, at=(1.5, -1.0), mess=True), 150.0)
+            self.assertEqual(kind, got["kind"])
+            self.assertAlmostEqual(36, got["pitch_deg"], delta=3.0)
+            self.assertAlmostEqual(1.5, got["moved"][0], delta=0.6)
+
     def test_a_tree_is_not_a_roof(self):
         rnd = random.Random(2)
         pts = [(rnd.random() * 13, rnd.random() * 8, 150 + rnd.random() * 9)
                for _ in range(90)]
         self.assertIsNone(roofshape.fit((0, 0, 13, 8), pts, 150.0))
 
+    def test_the_ridge_is_drawn_where_it_was_measured(self):
+        import osgb
+        b = semi()
+        pts = self._points("hipped", "x", 34, w=13.6, d=7.94)
+        x0 = min(p[0] for p in b.traced_ring)
+        y0 = min(p[1] for p in b.traced_ring)
+
+        def grid(points):
+            out = []
+            for x, y, z in points:
+                lon, lat = b.to_lonlat(x + x0, y + y0)
+                out.append((*osgb.latlon_to_easting_northing(lat, lon), z))
+            return out
+        got = roofshape.apply(b, sourced({
+            "dsm": grid(pts), "dtm": grid([(x, y, 150.0) for x, y, _ in pts])}))
+        roof = b.existing().roof
+        self.assertEqual(("hipped", ["right"]), (roof["kind"], roof["joined"]))
+        self.assertEqual("derived", roof["classification"])
+        self.assertAlmostEqual(got["ridge_m"], b.ridge_m(), delta=0.15)
+
     def test_busy_is_not_reported_as_no_coverage(self):
         from twin.providers import uk
         import roof as roofmod
-        with mock.patch.object(roofmod, "fetch_surface", return_value=None), \
+        with mock.patch.object(uk.UKProvider, "_open_copy",
+                               return_value=(None, None)), \
+                mock.patch.object(roofmod, "fetch_surface",
+                                  return_value=None), \
                 mock.patch.object(roofmod, "last_status", 429, create=True):
             got = uk.UKProvider(cache=NoCache()).elevation(52.5, -2.0)
         self.assertFalse(got)
         self.assertIn("busy", got.reason)
         self.assertNotIn("coverage", got.reason)
+
+
+class TestTheOpenHeightFiles(unittest.TestCase):
+    """A height file is read in pieces, so check the pieces add up."""
+
+    def _file(self, predictor, z):
+        """A small tiled GeoTIFF, the way the published ones are made."""
+        import struct
+        import zlib
+
+        import numpy as np
+        tiles = []
+        for r in (0, 16):
+            for c in (0, 16):
+                t = z[r:r + 16, c:c + 16]
+                if predictor == 3:
+                    b = np.frombuffer(t.astype(">f4").tobytes(), "u1")
+                    b = b.reshape(16, 16, 4).transpose(0, 2, 1).reshape(16, 64)
+                    d = b.copy()
+                    d[:, 1:] = b[:, 1:] - b[:, :-1]
+                    tiles.append(zlib.compress(d.tobytes()))
+                else:
+                    tiles.append(zlib.compress(t.astype("<f4").tobytes()))
+        tags = [(256, 3, [32]), (257, 3, [32]), (258, 3, [32]), (259, 3, [8]),
+                (277, 3, [1]), (317, 3, [predictor]), (322, 3, [16]),
+                (323, 3, [16]), (324, 4, None),
+                (325, 4, [len(t) for t in tiles]), (339, 3, [3]),
+                (33550, 12, [1.0, 1.0, 0.0]),
+                (33922, 12, [0, 0, 0, 395000.0, 290000.0, 0])]
+        fmt = {3: "H", 4: "I", 12: "d"}
+        extra_at = 8 + 2 + 12 * len(tags) + 4
+        size = sum(struct.calcsize(fmt[k]) * len(v or tiles)
+                   for _, k, v in tags)
+        data_at, offs = extra_at + size, []
+        for t in tiles:
+            offs.append(data_at + sum(map(len, tiles[:len(offs)])))
+        body, extra = b"", b""
+        for tag, kind, v in tags:
+            v = v or offs
+            raw = struct.pack(f"<{len(v)}{fmt[kind]}", *v)
+            if len(raw) <= 4:
+                slot = raw.ljust(4, b"\0")
+            else:
+                slot = struct.pack("<I", extra_at + len(extra))
+                extra += raw
+            body += struct.pack("<HHI", tag, kind, len(v)) + slot
+        return (b"II*\0" + struct.pack("<IH", 8, len(tags)) + body
+                + bytes(4) + extra.ljust(size, b"\0") + b"".join(tiles))
+
+    def test_every_height_lands_on_its_own_square_metre(self):
+        import numpy as np
+
+        from twin.providers import openheights as oh
+        z = (np.arange(32 * 32).reshape(32, 32) / 7.0 + 100).astype("f4")
+        for predictor in (1, 3):
+            raw = self._file(predictor, z)
+            cog = oh.Cog(lambda at, size, raw=raw: raw[at:at + size])
+            got = cog.points(395010, 289980, 395020, 289990)
+            self.assertEqual(100, len(got))
+            for e, n, v in got:                  # across all four tiles
+                self.assertAlmostEqual(
+                    float(z[int(290000 - n), int(e - 395000)]), v, places=4)
+
+    def test_sheet_names(self):
+        from twin.providers import openheights as oh
+        self.assertEqual("SO98ne", oh.square(396471, 289881))
+        self.assertEqual("TQ38sw", oh.square(530000, 180000))
+        self.assertEqual("NZ26sw", oh.square(424500, 564500))
+
+    def test_no_file_is_not_a_crash(self):
+        from twin.providers import openheights as oh
+        gone = mock.Mock(get=lambda *a, **k: mock.Mock(status_code=404))
+        with self.assertRaises(oh.NotThere):
+            oh.heights("dsm", (396400, 289800, 396500, 289900), gone)
+
+
+class TestCoordinates(unittest.TestCase):
+    def test_we_agree_with_ordnance_survey(self):
+        """The conversion was 1.7 m out here, so roofs were read beside
+        the roof. Pairs published by OS in Open UPRN."""
+        import osgb
+        for lat, lon, e, n in OS_PAIRS:
+            got = osgb.latlon_to_easting_northing(lat, lon)
+            self.assertLess(math.hypot(got[0] - e, got[1] - n), 0.5)
+            back = osgb.easting_northing_to_latlon(*got)
+            self.assertAlmostEqual(lat, back[0], places=7)
+            self.assertAlmostEqual(lon, back[1], places=7)
 
 
 class TestOneRoofEverywhere(unittest.TestCase):
@@ -470,6 +699,61 @@ class TestWindowsAreInTheWall(unittest.TestCase):
                     over = (min(a[2], b[2]) - max(a[1], b[1]) > 1e-3
                             and min(a[4], b[4]) - max(a[3], b[3]) > 1e-3)
                     self.assertFalse(over, (a, b))
+
+
+class TestMakingItMatch(unittest.TestCase):
+    """The owner can see the house and we cannot."""
+
+    def _set(self, **kw):
+        from twin import commands
+        pj = commands.Project(semi())
+        pj.apply(commands.make("set_look", **kw))
+        return pj
+
+    def test_what_they_say_is_what_is_drawn(self):
+        b = self._set(wall_material="render", roof_kind="hipped",
+                      pitch_deg=40, door_side="right", chimney="no",
+                      door_colour="white", roof_material="slate").current()
+        self.assertEqual(("hipped", 40, ["right"]), (
+            b.existing().roof["kind"], b.existing().roof["pitch_deg"],
+            b.existing().roof["joined"]))
+        pal = blender.palette(b)
+        self.assertFalse(pal["wall_is_masonry"])
+        self.assertEqual([], pal["assumed"])
+        self.assertGreater(min(pal["door_rgb"]), 0.7)
+        sc = blender.scene(design.massing(b), b)
+        self.assertNotIn("pot", {p["mat"] for h in sc["blocks"]
+                                 for p in h["parts"]})
+        door = next(o for o in sc["openings"] if o["kind"] == "door")
+        xs = [q[0] for q in door["quad"]]
+        self.assertGreater(sum(xs) / 4, b.existing().width / 2)
+
+    def test_it_stops_being_called_a_guess(self):
+        self.assertIn("roof type and pitch", blender.assumed_shape(semi()))
+        self.assertEqual([], blender.assumed_shape(
+            self._set(roof_kind="hipped").current()))
+
+    def test_a_roof_set_over_http_is_the_roof_that_was_asked_for(self):
+        from twin import api, commands
+        pj = commands.Project(semi())
+        api._projects[pj.id] = pj
+        self.addCleanup(api._projects.pop, pj.id, None)
+        got = api.app.test_client().post(
+            f"/api/project/{pj.id}/command",
+            json={"kind": "set_roof", "block_id": "existing",
+                  "roof_kind": "hipped", "pitch_deg": 35}).get_json()
+        self.assertEqual("hipped", got["building"]["blocks"][0]["roof"]["kind"])
+
+    def test_it_can_be_undone(self):
+        pj = self._set(wall_material="render")
+        pj.undo()
+        self.assertNotIn("wall_material", pj.current().materials)
+
+    def test_nonsense_is_refused_with_the_choices(self):
+        from twin import commands
+        for bad in ({}, {"wall_material": "cheese"}, {"windows": "9"}):
+            with self.assertRaises(commands.CommandError):
+                self._set(**bad)
 
 
 class TestTheSetting(unittest.TestCase):
@@ -652,7 +936,7 @@ class TestAddressInTheApp(unittest.TestCase):
                          "attached": [], "notes": [], "neighbours": []})
         none = Missing("off", asked=("test",))
         reg = mock.Mock()
-        for m in ("elevation", "roads", "buildings", "surface"):
+        for m in ("elevation", "street", "surface"):
             getattr(reg, m).return_value = none
         with mock.patch.object(self.api, "_registry", reg), \
                 mock.patch.object(self.api.address_mod, "find",

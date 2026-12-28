@@ -115,9 +115,7 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
             f"property number {facts['uprn']} is outside the installed index",
             asked=("os-open-uprn",), detail=index.HOW_TO)
     lat, lon = at
-    dlat = 60 / 111320.0
-    dlon = dlat / math.cos(math.radians(lat))
-    fc = reg.buildings(lon - dlon, lat - dlat, lon + dlon, lat + dlat)
+    fc = reg.street(lat, lon)
     if not fc:
         return fc
     frame = geodesy.LocalFrame(lat, lon)
@@ -171,7 +169,7 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
     return Sourced(
         value={"feature": feature, "lat": lat, "lon": lon, "survey": facts,
                "attached": attached, "homes": len(rings), "notes": notes,
-               "neighbours": [f for f in feats[1:]]},
+               "neighbours": feats[1:40]},
         provenance=survey.provenance, classification=CLASS_DERIVED)
 
 

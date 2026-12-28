@@ -481,24 +481,18 @@ def distance_to_boundary(x, y, polygon):
 # only fewer samples, so this is the conservative end of a flat optimum.
 BOUNDARY_INSET_M = 1.0
 
-# THE FOOTPRINT AND THE RASTER ARE NOT ON THE SAME DATUM, AND THAT MUST BE
-# SAID. The OSM footprint arrives in WGS84 and is positioned on the National
-# Grid through osgb.py's single-Helmert shift — the transform whose own
-# header says ~5m accuracy and "NOT good enough to position a building
-# footprint". The EA raster it clips carries true (OSTN15-grade) OSGB
-# coordinates, so the polygon sits with a systematic offset against the 1m
-# cells: 3.6m measured at the OS control point in test_roof.py, worst in
-# western GB. The 1m boundary inset above budgets only for OSM digitisation
-# error, so on one side it can lose genuine eaves-row samples and on the
-# other admit wall-straddling cells the inset was measured to remove,
-# nudging the fitted pitch and eaves height. Fixing it needs an OSTN15 grid
-# this stdlib-only module deliberately does not carry; until then the
-# residual is stated on every clipped result rather than left silent.
+# HOW WELL THE FOOTPRINT AND THE RASTER LINE UP. The OSM footprint arrives in
+# WGS84 and the EA raster is on the National Grid. osgb.py used to place the
+# one on the other with a bare Helmert shift, 3.6m out at the OS control point
+# in test_roof.py; it now takes off the residual and lands within about 0.3m.
+# What is left is the outline itself: people trace OpenStreetMap from aerial
+# photographs, often round the roof and often a metre or so out. That is not
+# something a better transform can fix, so it is stated on every clipped
+# result rather than left silent.
 FOOTPRINT_DATUM_NOTE = (
-    "The building outline was positioned with a single-Helmert WGS84->OSGB "
-    "datum shift, which carries a systematic offset of typically 1-3.5m "
-    "(up to ~5m) against the LIDAR grid. Edge samples may be gained or lost "
-    "by that shift, so pitch and eaves height near the wall line carry a "
+    "The building outline is traced from aerial photographs and can sit a "
+    "metre or so away from the LIDAR grid. Edge samples may be gained or "
+    "lost by that, so pitch and eaves height near the wall line carry a "
     "small extra uncertainty beyond the stated vertical RMSE.")
 
 # Below this sampling density the roof is described by too few points for
@@ -842,8 +836,8 @@ def run(spec, prog, output_dir):
                 f"understated where 1m cells straddle the wall line.")
         eaves_m = polygon_perimeter(footprint)
         footprint_area = polygon_area(footprint)
-        # The polygon just used to clip the raster is Helmert-positioned;
-        # the raster is not. Say so — see FOOTPRINT_DATUM_NOTE.
+        # The outline is traced, the raster is measured, and they need not
+        # line up. Say so — see FOOTPRINT_DATUM_NOTE.
         notes.append(FOOTPRINT_DATUM_NOTE)
         prog.note(f"{before} -> {len(inside)} in footprint -> {len(points)} "
                   f"clear of the {BOUNDARY_INSET_M}m edge")

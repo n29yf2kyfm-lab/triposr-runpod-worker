@@ -51,7 +51,8 @@ LICENCES = {
         attribution="Contains public sector information licensed under "
                     "the Open Government Licence v3.0",
         share_alike=False, redistribute=True, cache=True,
-        notes="EA LIDAR, EPC register, Land Registry price paid, "
+        notes="EA LIDAR (read from the open copy converted by Rebalance "
+              "Earth on Source Cooperative), EPC register, Land Registry price paid, "
               "postcodes.io underlying ONS/OS Open data."),
     "esri-world-imagery": Licence(
         key="esri-world-imagery", name="Esri World Imagery (ArcGIS Online)",

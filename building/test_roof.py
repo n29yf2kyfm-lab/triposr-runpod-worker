@@ -106,30 +106,33 @@ except ValueError as _ex:
     check("1m an off-grid reference is refused, not approximated",
           "Great Britain" in str(_ex), str(_ex)[:80])
 
-# THE REAL HELMERT ERROR, MEASURED, NOT ASSUMED. osgb.py's header claims
-# ~5m and roof.py's clip-site note claims typically 1-3.5m against the
-# OSTN-registered raster. The OS guide's own control pair pins both: the
-# Caister tower's ETRS89 position 52°39'28.8282"N 1°42'57.8663"E
+# THE REAL ERROR, MEASURED, NOT ASSUMED. The OS guide's own control pair pins
+# it: the Caister tower's ETRS89 position 52°39'28.8282"N 1°42'57.8663"E
 # corresponds to OSGB36 E 651409.903 N 313177.270 through the full OSTN
-# transformation, so the distance between that truth and the single-Helmert
-# answer IS the datum residual the footprint clip carries. Measured here:
-# 3.58m — inside the documented ~5m, and real enough that pretending the
-# polygon and the raster share a datum would be a lie.
+# transformation. A bare Helmert shift was 3.58m out here; with the residual
+# table taken off it is about a quarter of a metre, and the table was not
+# made from this point.
 _e_h, _n_h = osgb.latlon_to_easting_northing(52 + 39 / 60 + 28.8282 / 3600,
                                              1 + 42 / 60 + 57.8663 / 3600)
-_helmert_err_m = math.hypot(_e_h - 651409.903, _n_h - 313177.270)
-check("1i the Helmert residual at the OS control point is within the "
-      "documented ~5m", _helmert_err_m < 5.0, f"{_helmert_err_m:.2f}m")
-check("1j and is genuinely metres, not noise — the offset the clip note "
-      "must disclose", 1.0 < _helmert_err_m, f"{_helmert_err_m:.2f}m")
+_grid_err_m = math.hypot(_e_h - 651409.903, _n_h - 313177.270)
+check("1i the OS control point lands within half a metre",
+      _grid_err_m < 0.5, f"{_grid_err_m:.2f}m")
+_table = osgb._left_over
+osgb._left_over = lambda a, b: (0.0, 0.0)
+_e_b, _n_b = osgb.latlon_to_easting_northing(52 + 39 / 60 + 28.8282 / 3600,
+                                             1 + 42 / 60 + 57.8663 / 3600)
+osgb._left_over = _table
+_bare_err_m = math.hypot(_e_b - 651409.903, _n_b - 313177.270)
+check("1j and it is the residual table that does it",
+      _bare_err_m > 3.0, f"{_bare_err_m:.2f}m without the table")
 # The pin is the APPEND CALL on a code line, not the constant's name
 # anywhere in the source — a comment mentioning the constant satisfied
 # the old check even with the append deleted.
 _run_code_lines = [ln.split("#", 1)[0] for ln in
                    __import__("inspect").getsource(roof.run).splitlines()]
 check("1k the clipped result carries that disclosure",
-      "Helmert" in roof.FOOTPRINT_DATUM_NOTE
-      and "1-3.5m" in roof.FOOTPRINT_DATUM_NOTE
+      "traced" in roof.FOOTPRINT_DATUM_NOTE
+      and "metre or so" in roof.FOOTPRINT_DATUM_NOTE
       and any("notes.append(FOOTPRINT_DATUM_NOTE)" in ln
               for ln in _run_code_lines),
       roof.FOOTPRINT_DATUM_NOTE)

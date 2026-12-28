@@ -24,10 +24,10 @@ TWO KINDS OF ACCURACY, and they are not the same:
   anchor's stated source in the output so nobody downstream mistakes a
   GPS guess for a survey.
 
-osgb.py converts WGS84 to the National Grid for finding LIDAR tiles, and
-says plainly that its ~5 m Helmert transform is not good enough to place
-a footprint. That is why the geometry here rides on the tangent plane
-instead of going through the grid.
+osgb.py converts WGS84 to the National Grid for reading LIDAR, to about
+0.3 m. That is good enough to find a roof and not good enough to keep a
+building's own dimensions exact, which is why the geometry here rides on
+the tangent plane instead of going through the grid.
 """
 import json
 import math

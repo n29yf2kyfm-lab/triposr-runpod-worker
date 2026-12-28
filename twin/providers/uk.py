@@ -152,6 +152,23 @@ class UKProvider(Provider):
             licence=OGL, accuracy_m=0.15, confidence=0.9,
             processing_method="as published"), CLASS_VERIFIED)
 
+    @staticmethod
+    def _open_copy(bbox):
+        """The survey from the open copy (openheights), or (None, None)
+        so that the Environment Agency's own service is asked instead."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from . import openheights
+        try:
+            with ThreadPoolExecutor(2) as pool:
+                return tuple(pool.map(
+                    lambda which: openheights.heights(which, bbox),
+                    ("dsm", "dtm")))
+        except Exception as e:
+            print(f"open height copy: {type(e).__name__}: {e}",
+                  file=sys.stderr)
+            return None, None
+
     def _raster(self, lat: float, lon: float):
         """({dsm, dtm}, easting, northing) or Missing."""
         try:
@@ -173,7 +190,7 @@ class UKProvider(Provider):
         # shows up if you look, so the box is snapped (for reuse) and the
         # sampling stays on the real coordinates.
         eq, nq = round(e / 50.0) * 50, round(n / 50.0) * 50
-        key = cache_mod.Cache.key(self.name, "elevgrid", eq, nq)
+        key = cache_mod.Cache.key(self.name, "elevgrid2", eq, nq)
         hit = self.cache.get(key)
         if hit is None:
             try:
@@ -186,8 +203,10 @@ class UKProvider(Provider):
                 # never be a hiding place for a programming error, so the
                 # detail now carries the exception type through.
                 bbox = osgb.bbox_around(eq, nq, radius_m=60.0)
-                dsm = roofmod.fetch_surface(bbox, roofmod.EA_WCS)
-                dtm = roofmod.fetch_surface(bbox, roofmod.EA_DTM_WCS)
+                dsm, dtm = self._open_copy(bbox)
+                if not dsm or not dtm:
+                    dsm = roofmod.fetch_surface(bbox, roofmod.EA_WCS)
+                    dtm = roofmod.fetch_surface(bbox, roofmod.EA_DTM_WCS)
             except Exception as ex:
                 return transport_missing(self.name, "elevation", ex)
             if not dsm or not dtm:

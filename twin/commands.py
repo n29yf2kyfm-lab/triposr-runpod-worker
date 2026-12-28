@@ -307,7 +307,10 @@ class SetRoof(Command):
         blk = bld.block(self.params["block_id"])
         if blk is None:
             raise CommandError(f"no block {self.params['block_id']!r}")
-        kind = self.params.get("kind", "gabled")
+        # Over HTTP "kind" names the command, so the roof's own kind never
+        # arrived and every roof set from the app came out gabled.
+        kind = (self.params.get("roof_kind")
+                or self.params.get("kind", "gabled"))
         if kind not in ("gabled", "hipped", "monopitch", "flat"):
             raise CommandError(
                 "roof must be gabled, hipped, monopitch or flat")
@@ -323,6 +326,53 @@ class SetRoof(Command):
             roof.setdefault("high_side", self.params.get("high_side", "min"))
             roof.setdefault("ridge_along", self.params.get("ridge_along", "y"))
         blk.roof = roof
+        return bld
+
+
+class SetLook(Command):
+    """What the real house looks like, from somebody who can see it.
+
+    No public record holds any of this, so until it is set the picture
+    shows an assumption and says so. Send only what is known."""
+    kind = "set_look"
+    CHOICES = {
+        "wall_material": ("red_brick", "brick", "yellow_brick", "render",
+                          "stone"),
+        "roof_material": ("tile", "clay", "slate", "concrete"),
+        "door_side": ("left", "right"),
+        "door_colour": ("green", "white", "black", "red", "blue", "brown",
+                        "grey"),
+        "chimney": ("yes", "no"),
+        "roof_kind": ("gabled", "hipped", "flat"),
+    }
+
+    def apply(self, bld):
+        p = {k: v for k, v in self.params.items() if v not in (None, "")}
+        if not p:
+            raise CommandError("say what to change: " + ", ".join(self.CHOICES))
+        for k, v in p.items():
+            if k == "pitch_deg":
+                continue
+            if k not in self.CHOICES:
+                raise CommandError(f"{k} is not something the look has")
+            if v not in self.CHOICES[k]:
+                raise CommandError(f"{k.replace('_', ' ')} must be one of "
+                                   f"{', '.join(self.CHOICES[k])}")
+        ex = bld.existing()
+        if ex is None:
+            raise CommandError("there is no house to change")
+        if "roof_kind" in p or "pitch_deg" in p:
+            now = ex.roof or {}
+            SetRoof(block_id=ex.id, kind=p.pop("roof_kind",
+                                               now.get("kind", "gabled")),
+                    pitch_deg=p.pop("pitch_deg",
+                                    now.get("pitch_deg") or 30.0)).apply(bld)
+        bld.materials = dict(bld.materials or {})
+        for k, v in p.items():
+            bld.materials[k] = v
+            # a colour recorded for the old material is not this one's
+            bld.materials.pop(k.replace("_material", "_colour"), None) \
+                if k.endswith("_material") else None
         return bld
 
 
@@ -689,6 +739,7 @@ class RemoveBlock(Command):
 
 
 REGISTRY = {c.kind: c for c in (Extend, MoveWall, SetStoreys, SetRoof,
+                                SetLook,
                                 AddOpening, RemoveBlock, AutoLayout,
                                 AddRoom, MovePartition, SetRoom,
                                 RemoveRoom, MergeRooms,
