@@ -300,7 +300,19 @@ def _state(pj, include=("plan", "massing")):
         out["plan"] = design_mod.floor_plan(bld)
     if "massing" in include:
         out["massing"] = design_mod.massing(bld)
+        out["look"] = _look(out["massing"], bld)
     return out
+
+
+def _look(massing, bld):
+    """The detailed house for the screen, or None. It is dressing on the
+    massing, so a fault in it must never take the model down with it."""
+    from . import blender
+    try:
+        return blender.screen_look(massing, bld)
+    except Exception:
+        app.logger.exception("no detailed view for this model")
+        return None
 
 
 @app.post("/api/project")
@@ -698,7 +710,7 @@ class _TooBig(Exception):
 # only make both slow. Jobs live as long as the process, like projects.
 _render_lock = threading.Lock()
 _renders = {}
-_RENDER_SIZE = {"draft": (960, 640, 24), "good": (1500, 1000, 96)}
+_RENDER_SIZE = {"draft": (960, 640, 24), "good": (1500, 1000, 64)}
 
 
 def _render_dir():
@@ -740,7 +752,9 @@ def project_render(pid):
     if body.get("view", "street") == "screen":
         opt.update(yaw=number("yaw", -1e4, 1e4),
                    pitch=number("pitch", 0.0, 1.571),
-                   dist=number("dist", 3.0, 400.0))
+                   dist=number("dist", 3.0, 400.0),
+                   look_z=number("look_z", 0.0, 60.0)
+                   if body.get("look_z") is not None else 0.0)
     if body.get("hour") is not None:
         # The same clock as the sun slider: midsummer day, UTC.
         hour = number("hour", 0, 23.99)

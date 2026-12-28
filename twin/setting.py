@@ -190,6 +190,14 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=()):
         if _near(line, x, y)[0] < half + pave + 3.0:
             continue
         g["trees"].append((round(x, 2), round(y, 2), round(s, 2)))
+    for i in range(170):                 # the far side of everything
+        t, r = i * 2.399963, 75.0 + 0.55 * i
+        x, y = mid[0] + r * math.cos(t), (y0 + y1) / 2 + r * math.sin(t)
+        if (_near(line, x, y)[0] > half + pave + 6.0
+                and not any(q[0] - 5 < x < q[2] + 5 and q[1] - 5 < y < q[3] + 5
+                            for q in solid)):
+            g["trees"].append((round(x, 2), round(y, 2),
+                               round(1.15 + 0.4 * math.sin(i * 3.1), 2)))
     g["free_left"] = free_left
     return g
 
@@ -208,13 +216,13 @@ def street_camera(rect, joined, top):
             "look": list(look), "vfov_deg": 42.0, "level": True}
 
 
-def orbit_camera(bounds, yaw, pitch, dist):
+def orbit_camera(bounds, yaw, pitch, dist, look_z=0.0):
     """Exactly where the on-screen viewer is standing."""
     cx, cy = (bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0
     return {"pos": [cx + math.sin(yaw) * math.cos(pitch) * dist,
                     cy - math.cos(yaw) * math.cos(pitch) * dist,
-                    max(0.4, math.sin(pitch) * dist)],
-            "look": [cx, cy, 0.0], "vfov_deg": 45.0, "level": False}
+                    max(0.4, look_z + math.sin(pitch) * dist)],
+            "look": [cx, cy, look_z], "vfov_deg": 45.0, "level": False}
 
 
 def in_the_way(ring, cam, rect):

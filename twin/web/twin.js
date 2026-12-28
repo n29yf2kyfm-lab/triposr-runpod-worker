@@ -187,7 +187,12 @@ async function historyAction(what) {
 function render() {
   if (!project) return;
   const massing = showBaseline && baseline ? baseline : project.massing;
-  if (viewer) viewer.setMassing(massing, { frame: !render._framed });
+  if (viewer) {
+    viewer.plain = $('plainView').checked;
+    viewer.setMassing(massing, {
+      frame: !render._framed,
+      look: showBaseline && baseline ? null : project.look });
+  }
   render._framed = true;
   if (plan) plan.set(project.plan, project.building.anchor.bearing_deg);
   drawLevels();
@@ -282,7 +287,7 @@ function drawSummary() {
   const m = project.building.measurements;
   const rows = [
     ['Footprint', `${m.footprint_m2} m²`],
-    ['Floor area (GIA)', `${m.gia_m2} m²`],
+    ['Floor area inside', `${m.gia_m2} m²`],
     ['Eaves', `${m.eaves_height_m} m`],
     ['Ridge', `${m.ridge_height_m} m`],
   ];
@@ -553,7 +558,8 @@ export function initTwinUI() {
       if (tab && !tab.classList.contains('on')) tab.click();
       if (!viewer) { note.textContent = 'The 3D view is not running.'; return; }
       Object.assign(ask, { yaw: viewer.yaw, pitch: viewer.pitch,
-                           dist: viewer.dist, hour: +$('sunTime').value });
+                           dist: viewer.dist, look_z: viewer.target[1],
+                           hour: +$('sunTime').value });
     }
     const fail = (why) => {
       note.innerHTML = '<span style="color:#e2a33a">No picture</span>: '
@@ -642,6 +648,8 @@ export function initTwinUI() {
             `(needs ${Math.round(f.threshold * 100)}%).`
           : ' Fidelity not scored: no mask was sent.');
   };
+
+  $('plainView').onchange = () => render();
 
   $('beforeAfter').onchange = (e) => {
     showBaseline = e.target.checked;

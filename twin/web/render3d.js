@@ -41,7 +41,11 @@ void main() {
 }`;
 
 const FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec3 vNormal;
 varying vec3 vColor;
 varying vec3 vWorld;
@@ -51,6 +55,24 @@ uniform vec3 uSun;
 uniform float uOpacity;
 uniform sampler2D uGround;
 uniform int uMode;           /* 0 lit, 1 depth, 2 building mask */
+/* Brickwork and tiling, worked out per pixel from metres on the wall.
+   Fades with distance, where a 10 mm joint is thinner than a pixel. */
+float hash(vec2 p) {
+  p = fract(p * vec2(0.1031, 0.1030));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.x + p.y) * p.x);
+}
+vec3 courses(vec3 c, vec2 uv, vec2 unit, float joint, float light) {
+  float row = floor(uv.y / unit.y);
+  float x = uv.x / unit.x + 0.5 * mod(row, 2.0);
+  vec2 f = vec2(fract(x) * unit.x, fract(uv.y / unit.y) * unit.y);
+  float px = vViewZ * 0.0011;
+  float line = 1.0 - smoothstep(0.0, px, min(f.x, f.y) - joint);
+  float tone = 0.74 + 0.52 * hash(vec2(floor(x), row) + 7.0);
+  float near = clamp(1.25 - vViewZ / 45.0, 0.0, 1.0);
+  vec3 body = c * mix(1.0, tone, 0.35 + 0.65 * near);
+  return mix(body, c * light + vec3(0.10) * step(1.0, light), line * near * 0.75);
+}
 uniform float uNear;
 uniform float uFar;
 void main() {
@@ -75,8 +97,14 @@ void main() {
   /* Sky fill from above, warm sun, and a touch of ambient so a north
      face is shaded rather than black — a black wall reads as a hole. */
   float sky = 0.5 + 0.5 * n.y;
-  vec3 lit = vColor * (0.30 + 0.30 * sky + 0.62 * d);
-  if (vUV.z > 0.5) {
+  /* Third UV component: 0 plain, -1 brick, -2 tiles on the building;
+     1 aerial image; 2 plain, 3 brick, 4 tiles on anything else. */
+  float skin = vUV.z < 0.0 ? -vUV.z : vUV.z > 2.5 ? vUV.z - 2.0 : 0.0;
+  vec3 base = vColor;
+  if (skin > 1.5) base = courses(vColor, vUV.xy, vec2(0.165, 0.10), 0.006, 0.45);
+  else if (skin > 0.5) base = courses(vColor, vUV.xy, vec2(0.225, 0.075), 0.005, 1.35);
+  vec3 lit = base * (0.30 + 0.30 * sky + 0.62 * d);
+  if (vUV.z > 0.5 && vUV.z < 1.5) {
     /* AERIAL IMAGERY IS ALREADY LIT. It was photographed in real sun,
        so running it through the same lambert as a wall lights it
        twice and it comes out looking like painted card. Show it near
@@ -239,6 +267,39 @@ class MeshBuilder {
     }
   }
 
+  /* The detailed house (blender.screen_look), one entry per material. */
+  look(look) {
+    const C = Object.assign({
+      glass: [0.36, 0.45, 0.52], obscure: [0.55, 0.61, 0.62],
+      gutter: [0.13, 0.13, 0.14], sill: [0.66, 0.64, 0.60],
+      metal: [0.82, 0.81, 0.79], pot: [0.60, 0.36, 0.25],
+    }, look.colours);
+    for (const m of look.meshes) {
+      const tone = C[m.mat] || [0.6, 0.6, 0.6];
+      const colour = m.own ? tone : tone.map((v) => v * 0.6 + 0.29);
+      const skin = m.mat === 'roof' ? 2
+        : look.brick && (m.mat === 'wall' || m.mat === 'soldier') ? 1 : 0;
+      const flag = m.own ? -skin : skin ? skin + 2 : 2;
+      const v = m.verts, at = (i) => [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+      for (let t = 0; t < m.tris.length; t += 3) {
+        const p = [at(m.tris[t]), at(m.tris[t + 1]), at(m.tris[t + 2])];
+        const gl = p.map(([x, y, z]) => [x, z, -y]);
+        this.tri(gl[0], gl[1], gl[2], colour, null, flag);
+        if (!skin) continue;
+        // metres along and up the face, so courses run level
+        const n = norm(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+        const L = Math.hypot(n[0], n[1]) || 1;
+        const a = [-n[1] / L, n[0] / L, 0], b = cross(n, a);
+        const k = this.uv.length - 9;
+        p.forEach((q, i) => {
+          const s = dot(q, a), u = dot(q, b);
+          this.uv[k + 3 * i] = m.mat === 'soldier' ? u : s;
+          this.uv[k + 3 * i + 1] = m.mat === 'soldier' ? s : u;
+        });
+      }
+    }
+  }
+
   ground(x0, y0, x1, y1, colour) {
     const P = (x, y, z) => [x, z, -y];
     this.quad(P(x0, y0, 0), P(x1, y0, 0), P(x1, y1, 0), P(x0, y1, 0), colour,
@@ -324,6 +385,10 @@ export class Viewer3D {
   /* Build from a massing payload: solids in building-frame metres. */
   setMassing(massing, opts = {}) {
     const mb = new MeshBuilder();
+    // `look` is the detailed house for THIS massing, or null for plain
+    // provenance-coloured blocks. Never carried over from another one.
+    if ('look' in opts) this._lookFor = opts.look || null;
+    const look = this.plain ? null : this._lookFor;
     const solids = massing.solids || [];
     let minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9;
     for (const s of solids) {
@@ -343,9 +408,9 @@ export class Viewer3D {
     // it costs two triangles.
     const gpad = Math.max(pad, 400);
     mb.ground(minx - gpad, miny - gpad, maxx + gpad, maxy + gpad,
-              [0.18, 0.21, 0.17]);
+              look ? [0.42, 0.52, 0.30] : [0.18, 0.21, 0.17]);
     if (this.groundTex && this.groundQuad) mb.groundImage(this.groundQuad);
-    if (massing.traced_ring && opts.showTraced !== false) {
+    if (massing.traced_ring && opts.showTraced !== false && !look) {
       // The surveyed outline, laid on the ground as a thin plate so the
       // fitted rectangle can be compared against what was actually there.
       const r = massing.traced_ring;
@@ -356,13 +421,23 @@ export class Viewer3D {
                null, 2);
       }
     }
-    for (const s of solids) {
-      mb.block(s, CLASS_RGB[s.classification] || CLASS_RGB.estimated);
+    if (look) mb.look(look);
+    else {
+      for (const s of solids) {
+        mb.block(s, CLASS_RGB[s.classification] || CLASS_RGB.estimated);
+      }
     }
+    this._skyOn = !!look;
     this._upload(mb);
-    this.target = [(minx + maxx) / 2, 0, -(miny + maxy) / 2];
+    // Look at the middle of the house, not at its doorstep: aiming at
+    // the ground pushed the roof off the top of the screen.
+    const tall = Math.max(3, ...solids.map((s) => s.eaves_m || 0));
+    this.target = [(minx + maxx) / 2, tall * 0.6, -(miny + maxy) / 2];
     this.extent = Math.max(maxx - minx, maxy - miny, 6);
-    if (opts.frame !== false) this.dist = this.extent * 2.1;
+    if (opts.frame !== false) {
+      this.dist = Math.max(this.extent, tall * 1.45) * 2.3;
+      this.setView('iso');
+    }
     this.render();
     return { vertices: mb.count(), solids: solids.length };
   }
@@ -434,13 +509,16 @@ export class Viewer3D {
   }
 
   setView(name) {
+    // A semi is looked at from its open side, not across next door.
+    const joined = (this._lookFor && this._lookFor.joined) || [];
+    const open = joined.includes('right') && !joined.includes('left') ? -1 : 1;
     const v = {
       top:   [0, 1.5533],       // yaw, pitch (near vertical)
       front: [0, 0.05],
       rear:  [Math.PI, 0.05],
       left:  [-Math.PI / 2, 0.05],
       right: [Math.PI / 2, 0.05],
-      iso:   [0.7, 0.55],
+      iso:   [0.7 * open, this._lookFor ? 0.34 : 0.55],
     }[name];
     if (v) { this.yaw = v[0]; this.pitch = v[1]; this.render(); }
     return this;
@@ -466,6 +544,7 @@ export class Viewer3D {
     gl.viewport(0, 0, w, h);
     // Depth and mask passes clear to black: "far" and "not building".
     if (this.mode) gl.clearColor(0, 0, 0, 1);
+    else if (this._skyOn) gl.clearColor(0.66, 0.77, 0.88, 1);
     else gl.clearColor(0.055, 0.067, 0.086, 1);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -516,7 +595,11 @@ export class Viewer3D {
    * one camera and one vertex buffer, so they agree by construction. */
   capture() {
     const out = {};
-    const was = this.mode;
+    const was = this.mode, plain = this.plain;
+    // Scored on the measured blocks alone: the drawn-in windows are
+    // indicative, so no picture may be refused for moving one.
+    this.plain = true;
+    if (this._massing) this.setMassing(this._massing, { frame: false });
     try {
       for (const [name, mode] of [['colour', 0], ['depth', 1], ['mask', 2]]) {
         this.mode = mode;
@@ -525,6 +608,8 @@ export class Viewer3D {
       }
     } finally {
       this.mode = was;
+      this.plain = plain;
+      if (this._massing) this.setMassing(this._massing, { frame: false });
       this.render();
     }
     return out;

@@ -364,7 +364,8 @@ BLADE = by_rnd("Blade", [(0.0, (0.045, 0.090, 0.018)), (0.55, (0.100, 0.180, 0.0
                          (0.9, (0.155, 0.235, 0.056)), (1.0, (0.29, 0.27, 0.12))],
                0.55, translucent=0.35)
 BARK = plain("Bark", (0.075, 0.055, 0.040), 0.95, 25.0, depth=0.01, vary=0.3)
-SOIL = plain("Soil", (0.062, 0.098, 0.028), 0.98, 8.0, depth=0.01, vary=0.35)
+SOIL = plain("Soil", (0.070, 0.098, 0.030), 0.98, 14.0, spec_level=0.05,
+             depth=0.05, vary=0.5)
 SLAB = plain("Paving", (0.27, 0.255, 0.23), 0.9, 35.0, depth=0.003, vary=0.25)
 KERB = plain("Kerb", (0.34, 0.33, 0.31), 0.9, 30.0, depth=0.003, vary=0.2)
 TARMAC = plain("Tarmac", (0.048, 0.048, 0.050), 0.88, 130.0, depth=0.004,
@@ -598,8 +599,13 @@ def flat_poly(name, poly, z, mat, uvs=False):
 
 def tree_mesh(seed):
     r = np.random.default_rng(seed)
-    blobs = [(r.normal(0, 1.5), r.normal(0, 1.5), r.uniform(4.2, 8.4),
-              r.uniform(1.2, 2.2)) for _ in range(17)]
+    blobs = []
+    for _ in range(26):                  # widest a third of the way up
+        z = r.uniform(2.3, 8.6)
+        reach = 2.3 * math.sin(math.pi * min(1.0, (z - 0.6) / 9.4)) ** 0.7
+        t, q = r.uniform(0, 2 * math.pi), reach * math.sqrt(r.random())
+        blobs.append((q * math.cos(t), q * math.sin(t), z,
+                      r.uniform(0.8, 1.75)))
     C, D = [], []
     for x, y, z, rad in blobs:
         n = int(2300 * rad)

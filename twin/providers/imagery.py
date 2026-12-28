@@ -264,6 +264,10 @@ def render_lidar_surface(west, south, east, north, max_px=1400):
     except Exception as e:
         return None, f"LIDAR service unreachable: {type(e).__name__}: {e}"
     if not pts:
+        if getattr(roofmod, "last_status", None) in (429, 503):
+            return None, ("the national height survey is busy: it is "
+                          "limiting requests at the moment, so try again "
+                          "later")
         return None, ("no LIDAR coverage here — the National LIDAR "
                       "Programme covers ~99% of England only")
 

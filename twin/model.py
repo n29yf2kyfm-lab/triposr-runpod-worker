@@ -134,9 +134,6 @@ class Block:
     def area(self):
         return self.width * self.depth
 
-    def gia(self):
-        return self.area() * self.storeys
-
     def edges(self):
         """(id, name, [p0, p1], outward_normal) for each side."""
         x0, y0, x1, y1 = self.x, self.y, self.x + self.width, self.y + self.depth
@@ -149,8 +146,7 @@ class Block:
 
     def as_dict(self):
         d = asdict(self)
-        d.update(ring=self.ring(), area_m2=round(self.area(), 2),
-                 gia_m2=round(self.gia(), 2))
+        d.update(ring=self.ring(), area_m2=round(self.area(), 2))
         return d
 
 
@@ -295,6 +291,13 @@ class Building:
             rect = ex.area() if ex else None
             off = (abs(traced - rect) / rect * 100
                    if traced and rect else None)
+            src = "minimum-area rectangle fitted to the surveyed outline"
+            if ex and self.walls_from_survey():
+                # The outline is the roof edge and these are the walls:
+                # the gap between them is eaves, not a bad fit.
+                off, src = None, ("worked out from the room sizes an energy "
+                                  "assessor measured, "
+                                  f"{self.survey.get('surveyed_on')}")
             asks.append({"what": "footprint",
                          "current": ({"width_m": ex.width, "depth_m": ex.depth,
                                       "area_m2": round(rect, 2)}
@@ -303,8 +306,7 @@ class Building:
                                             if traced else None),
                          "mismatch_pct": (round(off, 1)
                                           if off is not None else None),
-                         "source": ("minimum-area rectangle fitted to the "
-                                    "surveyed outline"),
+                         "source": src,
                          "question": (f"Does a {ex.width:.2f} m by "
                                       f"{ex.depth:.2f} m rectangle match the "
                                       f"house?" if ex else
@@ -370,8 +372,46 @@ class Building:
                 return b
         return self.blocks[0] if self.blocks else None
 
+    def walls_from_survey(self):
+        """Is the house still the size the assessor's figures give?
+        False once somebody has moved a wall."""
+        dims, ex = surveyed_rectangle(self.survey), self.existing()
+        return bool(dims and ex and all(
+            abs(a - b) < 0.005 for a, b in zip(
+                sorted(dims), sorted((ex.width, ex.depth)))))
+
+    def wall_thickness(self):
+        return (self.survey or {}).get("wall_thickness_m") or DEFAULT_WALL_T
+
+    def block_gia(self, blk):
+        """Floor area INSIDE the outer walls, every storey, m2.
+
+        This used to be the outside footprint times the storeys, printed
+        on the schedule as "gross internal area": 13 m2 too much on an
+        80 m2 semi. An extension's wall against the house belongs to the
+        house, so it is not taken off twice."""
+        t = self.wall_thickness()
+
+        def off(edge, at, lo, hi, along_x):
+            if blk is self.existing() and edge in self.party_edges:
+                return PARTY_HALF_M
+            for o in self.blocks[:self.blocks.index(blk)]:
+                sides = (o.y, o.y + o.depth) if along_x else (o.x, o.x + o.width)
+                a, b = ((o.x, o.x + o.width) if along_x
+                        else (o.y, o.y + o.depth))
+                if (min(abs(at - s) for s in sides) < 0.02
+                        and min(hi, b) - max(lo, a) > (hi - lo) / 2.0):
+                    return 0.0
+            return t
+        x0, y0, x1, y1 = blk.x, blk.y, blk.x + blk.width, blk.y + blk.depth
+        w = blk.width - (off("left", x0, y0, y1, False)
+                         + off("right", x1, y0, y1, False))
+        d = blk.depth - (off("front", y0, x0, x1, True)
+                         + off("rear", y1, x0, x1, True))
+        return max(w, 0.0) * max(d, 0.0) * blk.storeys
+
     def gia(self):
-        return sum(b.gia() for b in self.blocks)
+        return sum(self.block_gia(b) for b in self.blocks)
 
     def footprint(self):
         return sum(b.area() for b in self.blocks)
@@ -415,7 +455,7 @@ class Building:
             "ridge_height_m": round(self.ridge_m(), 2),
             "blocks": [{"id": b.id, "name": b.name,
                         "area_m2": round(b.area(), 2),
-                        "gia_m2": round(b.gia(), 2),
+                        "gia_m2": round(self.block_gia(b), 2),
                         "storeys": b.storeys,
                         "classification": b.classification}
                        for b in self.blocks],

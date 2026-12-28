@@ -23,7 +23,8 @@ to go missing. `offline_render()` asserts it, and a test pins it.
 WHAT MAKES IT THIS HOUSE AND NOT A HOUSE. Four things, in descending
 order of how much they are worth:
 
-  1. The footprint, heights and roof pitch, which are survey-derived.
+  1. The footprint, the heights, and the roof pitch when it has been
+     read from the height survey (assumed_shape() lists what was not).
   2. The openings, when the model has them — the renderer draws the
      windows that were recorded, where they were recorded, matching the
      elevation sheets exactly.
@@ -53,11 +54,28 @@ from . import setting as setting_mod
 BLENDER = os.environ.get("BLENDER_BIN", "blender")
 MIN_VERSION = (4, 2)
 
-CAPTION = ("MEASURED GEOMETRY — materials and openings are indicative. "
-           "Walls, heights and roof pitch are survey-derived.")
+# The caption says what is measured and stops there. It used to add that
+# "heights and roof pitch are survey-derived", on every house, including
+# the ones where the pitch was the 30 degrees the model starts with.
+CAPTION = "MEASURED GEOMETRY — materials and openings are indicative."
 CAPTION_TAGGED = ("MEASURED GEOMETRY — materials as recorded for this "
-                  "building. Walls, heights and roof pitch are "
-                  "survey-derived.")
+                  "building.")
+
+
+def assumed_shape(bld) -> list:
+    """Which parts of the SHAPE nobody measured, in plain words."""
+    ex = bld.existing() if bld is not None else None
+    if ex is None:
+        return []
+    out = []
+    if ex.classification == "estimated":
+        out.append("number of storeys")
+    if (ex.roof or {}).get("classification") == "estimated":
+        out.append("roof type and pitch")
+    if not any(f.get("height_m") for f in
+               (bld.survey or {}).get("floors") or []):
+        out.append("ceiling heights")
+    return out
 
 
 class NotAvailable(RuntimeError):
@@ -414,7 +432,7 @@ def _covered(o, plan):
     return False
 
 
-def context(massing, bld, sc, cam) -> list:
+def context(massing, bld, sc, cam=None, limit=14) -> list:
     """The other half of the pair, and the real houses round about.
 
     Positions and outlines are from the map; their looks are borrowed
@@ -438,8 +456,8 @@ def context(massing, bld, sc, cam) -> list:
             [p], {"attached": n}, roof["joined"]), near=True, stack=False))
     rings = ((getattr(bld, "setting", None) or {}).get("neighbours") or [])
     from .model import oriented_bbox
-    for ring in rings[:14]:
-        if setting_mod.in_the_way(ring, cam, rect):
+    for ring in rings[:limit]:
+        if cam and setting_mod.in_the_way(ring, cam, rect):
             continue
         cx, cy, w, d, ang = oriented_bbox(ring)
         if w < d:
@@ -461,6 +479,54 @@ def context(massing, bld, sc, cam) -> list:
     return out
 
 
+def _srgb(rgb):
+    return [round(12.92 * c if c <= 0.0031308
+                  else 1.055 * c ** (1 / 2.4) - 0.055, 3) for c in rgb]
+
+
+# Behind-the-glass parts are only worth drawing with real light.
+_SCREEN_SKIPS = {"room", "curtain", "mortar", "lead"}
+
+
+def screen_look(massing, bld) -> dict:
+    """The same house as the render, light enough to spin on screen.
+
+    [{mat, own, verts, tris}] with `own` False for next door and the
+    neighbours. One geometry, two renderers: what is on screen is what
+    the picture will show."""
+    sc = scene(massing, bld)
+    pal = palette(bld)
+    meshes = {}
+
+    def put(mat, own, verts, faces):
+        got = meshes.setdefault((mat, own), ([], []))
+        k = len(got[0]) // 3
+        for v in verts:
+            got[0].extend(round(c, 3) for c in v)
+        for f in faces:
+            for i in range(1, len(f) - 1):
+                got[1].extend((f[0] + k, f[i] + k, f[i + 1] + k))
+    for own, houses in ((True, sc["blocks"]),
+                        (False, context(massing, bld, sc, limit=8))):
+        for h in houses:
+            for kind in ("wall", "roof"):
+                put(kind, own, h["shell"]["verts"],
+                    [f for k, f in h["shell"]["faces"] if k == kind])
+            for p in h["parts"]:
+                if p["mat"] not in _SCREEN_SKIPS:
+                    put(p["mat"], own, p["verts"], p["faces"])
+    return {
+        "meshes": [{"mat": m, "own": own, "verts": v, "tris": t}
+                   for (m, own), (v, t) in meshes.items() if t],
+        "colours": {
+            "wall": _srgb(pal["wall_rgb"]), "soldier": _srgb(pal["wall_rgb"]),
+            "roof": _srgb(pal["roof_rgb"]), "door": _srgb(pal["door_rgb"]),
+            "frame": _srgb(pal["frame_rgb"]),
+            "fascia": _srgb(pal["frame_rgb"])},
+        "brick": pal["wall_is_masonry"], "joined": sc["joined"],
+        "openings_from": sc["opening_source"]}
+
+
 # --------------------------------------------------------- render
 #
 # Every surface is PROCEDURAL and every leaf is geometry: no image files,
@@ -472,7 +538,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 def specification(massing, *, out_path, bld=None, width=1500, height=1000,
                   samples=96, yaw=None, pitch=0.3, dist=None, sun_alt=None,
-                  sun_az=None, cloud=0.75, sky=0.21, sun_energy=4.6,
+                  sun_az=None, look_z=0.0, cloud=0.75, sky=0.21, sun_energy=4.6,
                   exposure=0.0) -> dict:
     """Everything Blender is told. No yaw means "from the street"."""
     sc = scene(massing, bld)
@@ -489,7 +555,7 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
         y1 = max(p["y"] + p["depth"] for p in sc["plan"])
         cam = setting_mod.orbit_camera(
             (x0, y0, x1, y1), yaw, pitch,
-            dist or max(x1 - x0, y1 - y0, 6.0) * 2.1)
+            dist or max(x1 - x0, y1 - y0, 6.0) * 2.1, look_z)
     when = None
     if sun_az is None or sun_alt is None:
         when, s = best_sun(bld, "left" not in joined,
@@ -497,7 +563,7 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
                            float(getattr(bld, "anchor_lon", None) or -1.9))
         sun_alt, sun_az = s["altitude_deg"], s["azimuth_deg"]
     mapped = getattr(bld, "setting", None) or {}
-    sc["context"] = context(massing, bld, sc, cam)
+    sc["context"] = context(massing, bld, sc, cam, limit=24)
     near = [house_mesh.corners(r) for r in mapped.get("neighbours") or []]
     door = next((o for o in sc["openings"] if o["kind"] == "door"
                  and o["edge"] == "front"), None)
@@ -554,7 +620,9 @@ def render(massing: dict, *, out_path: str, bld=None, timeout_s=1800,
         raise NotAvailable(f"Blender failed to render: {tail}")
     if not os.path.exists(out_path):
         raise NotAvailable("Blender reported success but wrote no file")
-    assumed = [f"{w} material" for w in pal["assumed"]]
+    assumed = assumed_shape(bld)
+    assumed += [f"{w[:-1] if w == 'walls' else w} material"
+                for w in pal["assumed"]]
     if sc["opening_source"] == "derived":
         assumed.append("door and window positions")
     assumed.append("chimney, gutters, garden, hedges and trees")

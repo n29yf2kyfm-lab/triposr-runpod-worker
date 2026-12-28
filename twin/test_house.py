@@ -273,6 +273,27 @@ class TestSurveyedSize(unittest.TestCase):
             self.assertAlmostEqual(bearing, (bld.bearing_deg + 180) % 360,
                                    delta=1)
 
+    def test_floor_area_is_the_inside_and_matches_the_assessor(self):
+        """The schedule printed the OUTSIDE area as internal: 93 m2 for
+        a home surveyed at 80."""
+        b = semi()
+        self.assertAlmostEqual(2 * 40.18, b.gia(), delta=0.1)
+        w, d = b.existing().width, b.existing().depth
+        b.blocks.append(model.Block(id="x", name="ext", x=0.0, y=d, width=w,
+                                    depth=4.0, storeys=1))
+        # three outer walls of its own; the fourth is the house's
+        self.assertAlmostEqual(2 * 40.18 + (w - 0.58) * (4.0 - 0.29),
+                               b.gia(), delta=0.1)
+
+    def test_eaves_are_not_reported_as_a_bad_fit(self):
+        ask = [a for a in semi().trust()["asks"] if a["what"] == "footprint"][0]
+        self.assertIsNone(ask["mismatch_pct"])
+        self.assertIn("assessor", ask["source"])
+        b = semi()
+        b.existing().width += 0.5                 # somebody dragged a wall
+        ask = [a for a in b.trust()["asks"] if a["what"] == "footprint"][0]
+        self.assertNotIn("assessor", ask["source"])
+
     def test_a_ridge_crosses_the_party_wall(self):
         self.assertEqual("x", semi().existing().roof["ridge_along"])
 
@@ -403,6 +424,27 @@ class TestWindowsAreInTheWall(unittest.TestCase):
         self.assertTrue(any(o["kind"] == "door" and o["edge"] == "front"
                             for o in sc["openings"]))
 
+    def test_the_picture_owns_up_to_a_guessed_roof(self):
+        b = semi()
+        self.assertIn("roof type and pitch", blender.assumed_shape(b))
+        self.assertNotIn("ceiling heights", blender.assumed_shape(b))
+        b.existing().roof["classification"] = "derived"
+        self.assertEqual([], blender.assumed_shape(b))
+        self.assertNotIn("pitch", blender.CAPTION + blender.CAPTION_TAGGED)
+
+    def test_the_screen_shows_the_same_house_as_the_picture(self):
+        b = semi()
+        look = blender.screen_look(design.massing(b), b)
+        self.assertEqual(["right"], look["joined"])
+        own = {m["mat"] for m in look["meshes"] if m["own"]}
+        self.assertLessEqual({"wall", "roof", "glass", "frame", "door",
+                              "gutter"}, own)
+        self.assertTrue(any(not m["own"] for m in look["meshes"]))
+        for m in look["meshes"]:
+            self.assertLess(max(m["tris"]), len(m["verts"]) / 3)
+        for c in look["colours"].values():
+            self.assertTrue(all(0 <= v <= 1 for v in c))
+
     def test_recorded_openings_beat_invented_ones(self):
         b = semi()
         b.openings = [self._op("front", block_id="existing", along_m=1.0)]
@@ -522,6 +564,11 @@ class TestTheRenderJob(unittest.TestCase):
         self.pj = commands.Project(semi())
         api._projects[self.pj.id] = self.pj
         self.http = api.app.test_client()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        here = mock.patch.object(api, "_render_dir", return_value=tmp.name)
+        here.start()
+        self.addCleanup(here.stop)
         self.url = f"/api/project/{self.pj.id}/render"
         self.addCleanup(api._projects.pop, self.pj.id, None)
         self.addCleanup(api._renders.pop, self.pj.id, None)
