@@ -1121,6 +1121,62 @@ class TestAddressInTheApp(unittest.TestCase):
         self.api = api
         api._houses.clear()
         self.http = api.app.test_client()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.looks = os.path.join(tmp.name, "sub", "looks.json")
+        env = mock.patch.dict(os.environ, TWIN_LOOKS=self.looks)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _open(self, uprn=101):
+        """The app, restarted, and the same address typed again."""
+        self.api._houses.clear()
+        self.api._projects.clear()
+        found = sourced({"feature": feature(0, 0, 6.8, 7.94), "lat": LAT,
+                         "lon": LON, "survey": dict(SURVEY, uprn=uprn),
+                         "homes": 2, "attached": [], "notes": [],
+                         "neighbours": []})
+        none = Missing("off", asked=("test",))
+        reg = mock.Mock()
+        for m in ("elevation", "street", "surface"):
+            getattr(reg, m).return_value = none
+        with mock.patch.object(self.api, "_registry", reg), \
+                mock.patch.object(self.api.address_mod, "find",
+                                  return_value=found):
+            got = self.http.post("/api/project", json={
+                "postcode": "AB1 2CD", "number": "9"}).get_json()
+        return got["project_id"], got["building"]
+
+    def test_what_they_told_us_is_there_next_time(self):
+        pid, b = self._open()
+        self.assertNotIn("door_colour", b.get("materials") or {})
+        for body in ({"door_colour": "oak", "front": "slabs"},
+                     {"roof_kind": "hipped", "pitch_deg": 37},
+                     {"door_colour": "red"}):
+            self.assertEqual(200, self.http.post(
+                f"/api/project/{pid}/command",
+                json=dict(body, kind="set_look")).status_code)
+        pid, b = self._open()
+        self.assertEqual(("red", "slabs"), (
+            b["materials"]["door_colour"], b["materials"]["front"]))
+        self.assertEqual(("hipped", 37), (
+            b["blocks"][0]["roof"]["kind"], b["blocks"][0]["roof"]["pitch_deg"]))
+        # the other half of the pair is another house
+        self.assertNotIn("door_colour", self._open(102)[1].get("materials")
+                         or {})
+        with open(self.looks) as f:
+            self.assertNotIn("101", f.read().replace("\n", " ").split('"'))
+        # and it can be taken back
+        pid, _ = self._open()
+        self.http.post(f"/api/project/{pid}/undo")
+        self.assertNotIn("door_colour", self._open()[1].get("materials") or {})
+
+    def test_a_broken_memory_is_a_house_with_no_memory(self):
+        os.makedirs(os.path.dirname(self.looks))
+        for text in ("{not json", "[1]"):
+            with open(self.looks, "w") as f:
+                f.write(text)
+            self.assertTrue(self._open()[1]["blocks"])
 
     def test_a_typed_house_opens_as_that_house(self):
         found = sourced({"feature": feature(0, 0, 6.8, 7.94), "lat": LAT,

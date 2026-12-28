@@ -27,7 +27,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import cache as cache_mod
 from . import address as address_mod
-from . import geodesy, licences, property as property_mod
+from . import geodesy, licences, property as property_mod, remember
 from . import groundshape as groundshape_mod
 from . import roofshape as roofshape_mod
 from . import setting as setting_mod
@@ -329,7 +329,7 @@ def create_project():
     from . import commands as cmd_mod
     from . import model as model_mod
     body = request.get_json(silent=True) or {}
-    survey, attached = None, ()
+    survey, attached, uprn = None, (), None
     if body.get("postcode") and body.get("number"):
         found = _house(str(body["postcode"]).strip().upper(),
                        str(body["number"]))
@@ -338,6 +338,7 @@ def create_project():
         v = found.value
         lat, lon, feature = v["lat"], v["lon"], v["feature"]
         survey, attached = v["survey"], v["attached"]
+        uprn = v.get("uprn") or (survey or {}).get("uprn")
         label = f"{body['number']}, {body['postcode']}"
     else:
         lat, lon = body.get("lat"), body.get("lon")
@@ -369,6 +370,13 @@ def create_project():
         roofshape_mod.apply(bld, surface)
         groundshape_mod.apply(bld, surface)
     pj = cmd_mod.Project(bld)
+    pj.house = remember.key(uprn, feature.get("id"))
+    seen = remember.recall(pj.house)
+    if seen:                      # somebody has already told us; still undoable
+        try:
+            pj.apply(cmd_mod.make("set_look", **seen))
+        except (cmd_mod.CommandError, TypeError, ValueError):
+            pass                  # a choice that no longer exists
     _projects[pj.id] = pj
     return jsonify(_state(pj))
 
@@ -415,6 +423,7 @@ def project_command(pid):
                       f"command has the wrong type — numbers must be "
                       f"numbers and text must be text"}),
             status=422, mimetype="application/json")
+    remember.keep(getattr(pj, "house", None), pj)
     return jsonify(dict(_state(pj), applied=cmd.as_dict()))
 
 
@@ -422,7 +431,9 @@ def project_command(pid):
 def project_undo(pid):
     from . import commands as cmd_mod
     try:
-        _project(pid).undo()
+        pj = _project(pid)
+        pj.undo()
+        remember.keep(getattr(pj, "house", None), pj)
     except cmd_mod.CommandError as e:
         return Response(json.dumps({"available": False, "status": "REFUSED",
                                     "reason": str(e)}), status=422,
@@ -434,7 +445,9 @@ def project_undo(pid):
 def project_redo(pid):
     from . import commands as cmd_mod
     try:
-        _project(pid).redo()
+        pj = _project(pid)
+        pj.redo()
+        remember.keep(getattr(pj, "house", None), pj)
     except cmd_mod.CommandError as e:
         return Response(json.dumps({"available": False, "status": "REFUSED",
                                     "reason": str(e)}), status=422,
@@ -447,7 +460,9 @@ def project_restore(pid):
     from . import commands as cmd_mod
     body = request.get_json(silent=True) or {}
     try:
-        _project(pid).restore(int(body.get("version", 0)))
+        pj = _project(pid)
+        pj.restore(int(body.get("version", 0)))
+        remember.keep(getattr(pj, "house", None), pj)
     except (cmd_mod.CommandError, TypeError) as e:
         return Response(json.dumps({"available": False, "status": "REFUSED",
                                     "reason": str(e)}), status=422,

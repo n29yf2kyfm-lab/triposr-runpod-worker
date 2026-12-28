@@ -42,6 +42,18 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
         asked && asked.postcode === 'AB1 2CD' && asked.number === '9',
         JSON.stringify(asked));
 
+  // The app remembers what it was told about a house. Start from a clean one.
+  const forget = async () => {
+    await page.waitForSelector('#hist .hrow', { state: 'attached' });
+    for (let i = 0; i < 12 && !await page.isDisabled('#undo'); i += 1) {
+      await Promise.all([page.waitForResponse((r) => /\/undo$/.test(r.url())),
+                         page.evaluate(() => document.getElementById(
+                           'undo').click())]);
+      await page.waitForTimeout(150);
+    }
+  };
+  await forget();
+
   await page.click('#tabs button[data-tab="3d"]');
   await page.waitForTimeout(500);
   const count = () => page.evaluate(() => window.__twinUI.viewer.vertices);
@@ -95,6 +107,14 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
   check('a slabbed front is slabbed on screen too', steps.value === '6'
         && mats.includes('slab') && !mats.includes('drive'), mats.join());
 
+  const again = await page.evaluate(async (h) => (await fetch('/api/project', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(h) })).json(), HOUSE);
+  check('opening the same house again remembers what it was told',
+        again.building.materials.front === 'slabs'
+        && again.building.blocks[0].roof.kind === 'hipped',
+        JSON.stringify(again.building.materials));
+
   let sent = null, polls = 0, reply = { available: true, state: 'running' };
   await page.route('**/api/project/*/render', (r) => {
     if (r.request().method() === 'POST') {
@@ -138,6 +158,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
     .then(() => check('a machine without Blender says so', true))
     .catch(() => check('a machine without Blender says so', false));
 
+  await forget();
   await page.click('#close').catch(() => {});
   search = { available: true, house: { reason: 'no certificate for number 9' },
              value: [{ type: 'postcode', label: 'AB1 2CD', ...HOUSE }] };
