@@ -28,6 +28,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from . import cache as cache_mod
 from . import address as address_mod
 from . import geodesy, licences, property as property_mod
+from . import groundshape as groundshape_mod
 from . import roofshape as roofshape_mod
 from . import setting as setting_mod
 from .provenance import Missing
@@ -366,6 +367,7 @@ def create_project():
         bld, roads, [f for f in near if f.get("id") != feature.get("id")])
     if lidar:
         roofshape_mod.apply(bld, surface)
+        groundshape_mod.apply(bld, surface)
     pj = cmd_mod.Project(bld)
     _projects[pj.id] = pj
     return jsonify(_state(pj))

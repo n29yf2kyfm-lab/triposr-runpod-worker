@@ -268,13 +268,17 @@ class MeshBuilder {
   }
 
   /* The detailed house (blender.screen_look), one entry per material. */
-  look(look) {
+  look(look, photo) {
     const C = Object.assign({
       glass: [0.36, 0.45, 0.52], obscure: [0.55, 0.61, 0.62],
       gutter: [0.13, 0.13, 0.14], sill: [0.66, 0.64, 0.60],
       metal: [0.82, 0.81, 0.79], pot: [0.60, 0.36, 0.25],
+      road: [0.05, 0.05, 0.06], pavement: [0.55, 0.54, 0.51],
+      drive: [0.32, 0.16, 0.12],
     }, look.colours);
     for (const m of look.meshes) {
+      // A photograph of the real street beats our drawing of it.
+      if (photo && ['road', 'pavement', 'drive'].includes(m.mat)) continue;
       const tone = C[m.mat] || [0.6, 0.6, 0.6];
       const colour = m.own ? tone : tone.map((v) => v * 0.6 + 0.29);
       const skin = m.mat === 'roof' ? 2
@@ -304,6 +308,37 @@ class MeshBuilder {
     const P = (x, y, z) => [x, z, -y];
     this.quad(P(x0, y0, 0), P(x1, y0, 0), P(x1, y1, 0), P(x0, y1, 0), colour,
               null, 2);
+  }
+
+  /* The surveyed ground, with the imagery on it where there is any. One
+   * mesh does both, so a photograph can never float over a slope. */
+  terrain(t, colour, corners) {
+    const n = t.z.length, far = 400;
+    const line = (o) => [o - far, ...Array.from({ length: n },
+      (_, i) => o + i * t.step), o + (n - 1) * t.step + far];
+    const X = line(t.x0), Y = line(t.y0), last = n - 1;
+    const c = (i) => Math.max(0, Math.min(last, i - 1));
+    const P = (i, j) => [X[i], t.z[c(j)][c(i)] - 0.03, -Y[j]];
+    let uv = null;
+    if (corners) {
+      const [sw, se, , nw] = corners;
+      const a = [se[0] - sw[0], se[1] - sw[1]];
+      const b = [nw[0] - sw[0], nw[1] - sw[1]];
+      const D = a[0] * b[1] - a[1] * b[0];
+      uv = (i, j) => {
+        const x = X[i] - sw[0], y = Y[j] - sw[1];
+        return [(x * b[1] - y * b[0]) / D, 1 - (a[0] * y - a[1] * x) / D];
+      };
+    }
+    for (let j = 0; j <= n; j++) {
+      for (let i = 0; i <= n; i++) {
+        const q = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+        const w = uv && q.map(([u, v]) => uv(u, v));
+        const on = w && w.every(([u, v]) => u >= 0 && u <= 1 && v >= 0 && v <= 1);
+        this.quad(...q.map(([u, v]) => P(u, v)), on ? [1, 1, 1] : colour,
+                  on ? w : null, on ? undefined : 2);
+      }
+    }
   }
 
   /* The imagery, draped where it actually belongs. The corners arrive
@@ -407,9 +442,14 @@ export class Viewer3D {
     // Big enough that the camera never sees its edge at any orbit;
     // it costs two triangles.
     const gpad = Math.max(pad, 400);
-    mb.ground(minx - gpad, miny - gpad, maxx + gpad, maxy + gpad,
-              look ? [0.42, 0.52, 0.30] : [0.18, 0.21, 0.17]);
-    if (this.groundTex && this.groundQuad) mb.groundImage(this.groundQuad);
+    const photo = this.groundTex && this.groundQuad;
+    if (look && look.ground) {
+      mb.terrain(look.ground, [0.42, 0.52, 0.30], photo ? this.groundQuad : null);
+    } else {
+      mb.ground(minx - gpad, miny - gpad, maxx + gpad, maxy + gpad,
+                look ? [0.42, 0.52, 0.30] : [0.18, 0.21, 0.17]);
+      if (photo) mb.groundImage(this.groundQuad);
+    }
     if (massing.traced_ring && opts.showTraced !== false && !look) {
       // The surveyed outline, laid on the ground as a thin plate so the
       // fitted rectangle can be compared against what was actually there.
@@ -421,7 +461,7 @@ export class Viewer3D {
                null, 2);
       }
     }
-    if (look) mb.look(look);
+    if (look) mb.look(look, !!photo);
     else {
       for (const s of solids) {
         mb.block(s, CLASS_RGB[s.classification] || CLASS_RGB.estimated);

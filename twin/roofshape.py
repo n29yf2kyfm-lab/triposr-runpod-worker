@@ -117,6 +117,8 @@ def apply(bld, surface):
     if blk is None or not surface:
         return None
     import osgb
+
+    from . import groundshape
     rings = [bld.traced_ring] + list(bld.attached)
     xs = [p[0] for r in rings for p in r]
     ys = [p[1] for r in rings for p in r]
@@ -131,10 +133,11 @@ def apply(bld, surface):
                     and rect[1] - pad < y < rect[3] + pad):
                 out.append((x, y, z))
         return out
-    ground = sorted(p[2] for p in local(surface.value["dtm"], 2.0))
-    if not ground:
+    # From the level the ground floor is drawn at. The middle of the plot
+    # is another level altogether when the plot is on a hill.
+    ground = groundshape.front_level(bld, surface)
+    if ground is None:
         return None
-    ground = ground[len(ground) // 2]
     got = fit(rect, local(surface.value["dsm"], SLIDE_M), ground)
     if not got:
         bld.notes.append(
@@ -149,7 +152,7 @@ def apply(bld, surface):
     bld.notes.append(
         f"Roof read from {got['points']} aircraft height readings: "
         f"{got['kind']}, {blk.roof['pitch_deg']:.0f} degrees, ridge measured "
-        f"{got['ridge_m']:.1f} m above ground and drawn at "
+        f"{got['ridge_m']:.1f} m above the ground at the front and drawn at "
         f"{bld.ridge_m():.1f} m.")
     return got
 

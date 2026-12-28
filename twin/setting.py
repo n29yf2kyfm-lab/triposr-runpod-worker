@@ -59,14 +59,10 @@ def _strip(a, b, o0, o1):
             (a[0] + n[0] * o1, a[1] + n[1] * o1)]
 
 
-def garden(rect, joined, mapped, door_x=None, seed_rects=()):
-    """Everything outside the walls, for blender_script.
-
-    rect: the house. joined: its party edges. mapped: from_map().
-    """
-    x0, y0, x1, y1 = rect
-    W = x1 - x0
-    mid = (x0 + W / 2.0, y0)
+def front_road(rect, mapped):
+    """((distance, nearest point, direction), road) in front, or None."""
+    x0, y0, x1, _ = rect
+    mid = ((x0 + x1) / 2.0, y0)
     road = None
     for r in (mapped or {}).get("roads") or []:
         if len(r["line"]) < 2:
@@ -76,6 +72,18 @@ def garden(rect, joined, mapped, door_x=None, seed_rects=()):
         if got and got[1][1] < y0 - 3.0 and abs(got[2][0]) > 0.6 \
                 and (road is None or got[0] < road[0][0]):
             road = (got, r)
+    return road
+
+
+def garden(rect, joined, mapped, door_x=None, seed_rects=()):
+    """Everything outside the walls, for blender_script.
+
+    rect: the house. joined: its party edges. mapped: from_map().
+    """
+    x0, y0, x1, y1 = rect
+    W = x1 - x0
+    mid = (x0 + W / 2.0, y0)
+    road = front_road(rect, mapped)
     if road:
         (_, foot, along), info = road
         half = CARRIAGEWAY_HALF.get(info.get("kind"), 3.0)

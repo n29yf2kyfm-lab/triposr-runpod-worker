@@ -501,6 +501,33 @@ def leaves(centres, normals, size, mat, name, link=True, spread=0.9):
     return big(name, pts.reshape(-1, 3), f, mat, r, link=link)
 
 
+GROUND = G.get("ground")
+if GROUND:
+    GZ = np.array(GROUND["z"], float)
+
+
+def gz(x, y):
+    """Surveyed height of the ground; flat when there is no survey."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if not GROUND:
+        return np.zeros(x.shape)
+    u = np.clip((x - GROUND["x0"]) / GROUND["step"], 0,
+                GZ.shape[1] - 1.000001)
+    v = np.clip((y - GROUND["y0"]) / GROUND["step"], 0,
+                GZ.shape[0] - 1.000001)
+    i, j = u.astype(int), v.astype(int)
+    f, g = u - i, v - j
+    return (GZ[j, i] * (1 - f) * (1 - g) + GZ[j, i + 1] * f * (1 - g)
+            + GZ[j + 1, i] * (1 - f) * g + GZ[j + 1, i + 1] * f * g)
+
+
+def on_ground(verts):
+    """Vertices whose z is a height above the ground, moved onto it."""
+    v = np.array(verts, float)
+    v[:, 2] += gz(v[:, 0], v[:, 1])
+    return v
+
+
 def hedge(p, q, height, thick, dense=2900):
     p, q = np.array(p, float), np.array(q, float)
     L = np.linalg.norm(q - p)
@@ -529,17 +556,23 @@ def hedge(p, q, height, thick, dense=2900):
     c = (np.append(p, 0) + s[:, None] * u + o[:, None] * n
          + z[:, None] * np.array([0, 0, 1.0]))
     c += nor * (lump + rng.normal(0, 0.028, N))[:, None]
-    c[:, 2] = np.maximum(c[:, 2], 0.02)
+    c[:, 2] = np.maximum(c[:, 2], 0.02) + gz(c[:, 0], c[:, 1])
     leaves(c, nor, 0.024, LEAF, "hedge")
     # a second, sparser layer deeper in, so gaps show leaf and not a box
     k = rng.random(N) < 0.45
     leaves(c[k] - nor[k] * rng.uniform(0.04, 0.11, (k.sum(), 1)), nor[k],
            0.026, LEAF, "hedgein", spread=1.4)
     m = max(0.03, thick / 2 - 0.13)
-    v = [np.append(p, z_) + u * a + n * b_ for z_ in (0, height - 0.13)
-         for a, b_ in ((0.13, -m), (L - 0.13, -m), (L - 0.13, m), (0.13, m))]
-    mesh("hedgecore", v, [(0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6),
-                          (3, 0, 4, 7), (4, 5, 6, 7)], SOIL)
+    k = max(1, int(L / 0.7))
+    v = [np.append(p, z_) + u * a + n * b_
+         for a in np.linspace(0.13, L - 0.13, k + 1)
+         for b_, z_ in ((-m, 0), (m, 0), (m, height - 0.13),
+                        (-m, height - 0.13))]
+    f = [(4 * i + j, 4 * i + 4 + j, 4 * i + 4 + (j + 1) % 4,
+          4 * i + (j + 1) % 4) for i in range(k) for j in (1, 2, 3)]
+    mesh("hedgecore", on_ground(v), f + [(0, 1, 2, 3), (4 * k + 3, 4 * k + 2,
+                                                       4 * k + 1, 4 * k)],
+         SOIL)
 
 
 def shrub(x, y, r, mat=None, n=5200):
@@ -547,7 +580,8 @@ def shrub(x, y, r, mat=None, n=5200):
     d /= np.linalg.norm(d, axis=1, keepdims=True)
     d[:, 2] = np.abs(d[:, 2]) * 1.0
     lump = 1 + 0.13 * np.sin(d[:, 0] * 7 + x) * np.sin(d[:, 1] * 6 + y)
-    c = d * r * (lump * rng.uniform(0.82, 1.03, n))[:, None] + (x, y, 0.05)
+    c = d * r * (lump * rng.uniform(0.82, 1.03, n))[:, None] + (
+        x, y, 0.05 + float(gz(x, y)))
     leaves(c, d, 0.030, mat or LEAF, "shrub")
 
 
@@ -581,11 +615,11 @@ def lawn(poly, cam, near_density=5200):
     w = 0.0022 * np.clip(dist / 8.0, 1, 4)
     h = rng.uniform(0.022, 0.058, n)
     bend = dr[:, ::-1] * (1, -1) * (h * rng.uniform(0.1, 0.75, n))[:, None]
-    z = np.zeros(n)
+    z = gz(pts[:, 0], pts[:, 1])
     V = np.stack([
         np.column_stack([pts - dr * w[:, None], z]),
         np.column_stack([pts + dr * w[:, None], z]),
-        np.column_stack([pts + bend, h])], 1).reshape(-1, 3)
+        np.column_stack([pts + bend, z + h])], 1).reshape(-1, 3)
     F = np.arange(3 * n).reshape(-1, 3)
     patch = 0.5 + 0.16 * np.sin(pts[:, 0] * 1.3) * np.sin(pts[:, 1] * 1.7 + 1)
     big("grass", V, F, BLADE,
@@ -593,8 +627,23 @@ def lawn(poly, cam, near_density=5200):
 
 
 def flat_poly(name, poly, z, mat, uvs=False):
-    mesh(name, [(x, y, z) for x, y in poly], [tuple(range(len(poly)))], mat,
-         uvs=uvs)
+    """A four-sided patch, laid over the ground as it really falls."""
+    if not GROUND:
+        mesh(name, [(x, y, z) for x, y in poly], [tuple(range(len(poly)))],
+             mat, uvs=uvs)
+        return
+    a, b, c, d = (np.array(p, float) for p in poly)
+    nu = max(1, math.ceil(max(np.linalg.norm(b - a),
+                              np.linalg.norm(c - d)) / 0.5))
+    nv = max(1, math.ceil(max(np.linalg.norm(d - a),
+                              np.linalg.norm(c - b)) / 0.5))
+    u, v = np.meshgrid(np.linspace(0, 1, nu + 1), np.linspace(0, 1, nv + 1))
+    u, v = u.ravel()[:, None], v.ravel()[:, None]
+    p = (a * (1 - u) + b * u) * (1 - v) + (d * (1 - u) + c * u) * v
+    w = nu + 1
+    mesh(name, on_ground(np.column_stack([p, np.full(len(p), z)])),
+         [(j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i)
+          for j in range(nv) for i in range(nu)], mat, uvs=uvs, smooth=True)
 
 
 def tree_mesh(seed):
@@ -628,8 +677,22 @@ def tree_mesh(seed):
 
 
 ground = 400.0
-flat_poly("earth", [(-ground, -ground), (ground, -ground), (ground, ground),
-                    (-ground, ground)], -0.02, SOIL)
+if GROUND:
+    far = [15.0, 60.0, 180.0, ground]
+    gx = GROUND["x0"] + np.arange(GZ.shape[1]) * GROUND["step"]
+    gy = GROUND["y0"] + np.arange(GZ.shape[0]) * GROUND["step"]
+    gx, gy = (np.concatenate([g[0] - np.array(far[::-1]), g,
+                              g[-1] + np.array(far)]) for g in (gx, gy))
+    X, Y = np.meshgrid(gx, gy)
+    w_ = len(gx)
+    k_ = (np.arange(len(gy) - 1)[:, None] * w_
+          + np.arange(w_ - 1)[None]).ravel()[:, None]
+    big("earth", on_ground(np.column_stack(
+        [X.ravel(), Y.ravel(), np.full(X.size, -0.035)])),
+        k_ + [0, 1, w_ + 1, w_], SOIL, smooth=True)
+else:
+    flat_poly("earth", [(-ground, -ground), (ground, -ground),
+                        (ground, ground), (-ground, ground)], -0.02, SOIL)
 cam_xy = spec["camera"]["pos"]
 for road in G["roads"]:
     flat_poly("road", road["carriageway"], -0.004, TARMAC)
@@ -651,7 +714,7 @@ for road in G["roads"]:
                   (k + 2, k + 3, k + 7, k + 6), (k + 1, k + 2, k + 6, k + 5),
                   (k + 3, k, k + 4, k + 7)]
         if V:
-            mesh("kerb", V, F, KERB)
+            mesh("kerb", on_ground(V), F, KERB)
 PAVER = brickwork("Paver", (0.15, 0.082, 0.062))
 for poly in G["drive"]:
     flat_poly("drive", poly, 0.03, PAVER, uvs=True)
@@ -673,7 +736,7 @@ for poly in G["paving"]:
                   (k + 5, k + 6, k + 2, k + 1), (k + 6, k + 7, k + 3, k + 2),
                   (k + 7, k + 4, k, k + 3)]
     if V:
-        mesh("flags", V, F, SLAB)
+        mesh("flags", on_ground(V), F, SLAB)
 for poly in G["lawns"]:
     lawn(poly, cam_xy)
 for h in G["hedges"]:
@@ -697,12 +760,15 @@ for a, b in G["fences"]:
         F += [(k, k + 1, k + 2, k + 3), (k + 5, k + 4, k + 7, k + 6),
               (k + 3, k + 2, k + 6, k + 7)]
         R += [rng.random()] * 8
+    # each board upright, following the ground: its own foot, not a slope
+    V = np.array(V)
+    V[:, 2] += np.repeat(gz(V[::8, 0], V[::8, 1]), 8)
     big("fence", V, F, FENCE, R)
 kinds = [tree_mesh(s) for s in (3, 11, 29)]
 for x, y, scale in G["trees"]:
     for me in kinds[rng.integers(3)]:
         ob = bpy.data.objects.new("tree", me)
-        ob.location = (x, y, 0)
+        ob.location = (x, y, float(gz(x, y)))
         ob.scale = (scale * rng.uniform(0.9, 1.15), scale, scale)
         ob.rotation_euler = (0, 0, rng.uniform(0, 6.28))
         sc.collection.objects.link(ob)

@@ -21,7 +21,8 @@ Typing a house number and postcode needs three things set up once:
 3. Blender 4.2 or newer on the PATH, for the Render button. Rendering is
    local and works with the network unplugged.
 
-What comes back measured: position, size, storeys and the roof's shape,
+What comes back measured: position, size, storeys, the slope of the ground
+and the roof's shape,
 pitch and height. What does not: window and door layout, brick, tiles,
 chimney and garden. No open source records those, so they are drawn as
 typical, listed under every picture, and set by eye in "Make it match the
@@ -58,7 +59,7 @@ commercial use — see STAGE 0.
 
     python3 -m unittest twin.test_twin          # 48 offline
     TWIN_LIVE=1 python3 -m unittest twin.test_twin.TestLive   # 6 live
-    python3 -m unittest twin.test_house         # 67 offline: address, roof, render
+    python3 -m unittest twin.test_house         # 73 offline: address, roof, ground, render
     node twin/e2e.js                            # 19 browser E2E
     node twin/e2e_twin.js                       # 55 browser E2E, the editor
     node twin/e2e_house.js                      # 14 browser E2E, address and render

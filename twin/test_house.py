@@ -11,7 +11,8 @@ import unittest
 import zipfile
 from unittest import mock
 
-from twin import (address, blender, design, geodesy, house_mesh, model,
+from twin import (address, blender, design, geodesy, groundshape,
+                  house_mesh, model,
                   roofshape, setting, sheets, uprn)
 from twin.provenance import CLASS_VERIFIED, Missing, Provenance, Sourced
 from twin.providers import epc
@@ -658,6 +659,9 @@ class TestWindowsAreInTheWall(unittest.TestCase):
         self.assertIn("roof type and pitch", blender.assumed_shape(b))
         self.assertNotIn("ceiling heights", blender.assumed_shape(b))
         b.existing().roof["classification"] = "derived"
+        # and to level ground, until somebody has surveyed it
+        self.assertEqual(["level ground"], blender.assumed_shape(b))
+        b.terrain = {"x0": 0, "y0": 0, "step": 1, "z": [[0, 0], [0, 0]]}
         self.assertEqual([], blender.assumed_shape(b))
         self.assertNotIn("pitch", blender.CAPTION + blender.CAPTION_TAGGED)
 
@@ -730,7 +734,7 @@ class TestMakingItMatch(unittest.TestCase):
 
     def test_it_stops_being_called_a_guess(self):
         self.assertIn("roof type and pitch", blender.assumed_shape(semi()))
-        self.assertEqual([], blender.assumed_shape(
+        self.assertEqual(["level ground"], blender.assumed_shape(
             self._set(roof_kind="hipped").current()))
 
     def test_a_roof_set_over_http_is_the_roof_that_was_asked_for(self):
@@ -754,6 +758,102 @@ class TestMakingItMatch(unittest.TestCase):
         for bad in ({}, {"wall_material": "cheese"}, {"windows": "9"}):
             with self.assertRaises(commands.CommandError):
                 self._set(**bad)
+
+
+class TestTheGround(unittest.TestCase):
+    """"The drive is on a slope," said the user, looking at a picture of
+    their house standing on a bowling green."""
+
+    def _on_a_hill(self, fall=0.15, across=0.10):
+        """Ground that drops towards the street and away to the left."""
+        import osgb
+        b = semi()
+        f = geodesy.LocalFrame(LAT, LON)
+        b.setting = setting.from_map(b, [
+            {"name": "A Street", "kind": "residential", "line": [
+                list(f.to_lonlat(-60, -14)), list(f.to_lonlat(80, -14))]}],
+            [feature(-22, 0, -14, 8)])
+        pts = []
+        for i in range(-60, 61):
+            for j in range(-60, 61):
+                lon, lat = b.to_lonlat(i, j)
+                e, n = osgb.latlon_to_easting_northing(lat, lon)
+                pts.append((e, n))
+        e0, n0 = min(p[0] for p in pts) + 12, min(p[1] for p in pts) + 12
+        dtm = []
+        for i in range(98):
+            for j in range(98):
+                e, n = round(e0) + i + 0.5, round(n0) + j + 0.5
+                la, lo = osgb.easting_northing_to_latlon(e, n)[:2]
+                x, y = b.from_lonlat(lo, la)
+                dtm.append((e, n, 150.0 + fall * y + across * x))
+        self.assertIsNotNone(groundshape.apply(b, sourced(
+            {"dsm": dtm, "dtm": dtm})))
+        return b
+
+    def test_the_slope_is_measured_and_said(self):
+        b = self._on_a_hill()
+        w = b.existing().width
+        self.assertAlmostEqual(0, groundshape.at(b.terrain, w / 2, -0.7),
+                               delta=0.03)
+        self.assertAlmostEqual(-1.2, groundshape.at(b.terrain, w / 2, -8.7),
+                               delta=0.05)
+        got = groundshape.slope_to_street(b)
+        self.assertAlmostEqual(1 / 0.15, got["one_in"], delta=0.8)
+        self.assertTrue(any("ground falls" in n and "1 in" in n
+                            for n in b.notes), b.notes)
+
+    def test_level_ground_is_not_called_a_slope(self):
+        b = self._on_a_hill(fall=0.005, across=0.0)
+        self.assertFalse([n for n in b.notes if "ground falls" in n])
+
+    def test_the_house_stands_on_it_and_is_not_buried_by_it(self):
+        b = self._on_a_hill()
+        s = blender.specification(design.massing(b), out_path="x", bld=b)
+        g = s["setting"]["ground"]
+        blk = b.existing()
+        for x in (0.3, blk.width / 2, blk.width - 0.3):
+            for y in (-0.6, blk.depth + 0.6):        # behind, it is uphill
+                self.assertLessEqual(groundshape.at(g, x, y), 0.0)
+        # four metres out the ground is the survey's again
+        self.assertAlmostEqual(groundshape.at(b.terrain, 3, blk.depth + 5),
+                               groundshape.at(g, 3, blk.depth + 5), places=2)
+        # brickwork carries on down past the ground on the low side
+        low = min(v[2] for p in s["scene"]["blocks"][0]["parts"]
+                  if p["mat"] == "wall" for v in p["verts"])
+        self.assertLess(low, groundshape.at(g, -0.1, -0.1))
+        # the camera is a person on the street, not one floating above it
+        cx, cy, cz = s["camera"]["pos"]
+        self.assertAlmostEqual(1.65, cz - groundshape.at(g, cx, cy),
+                               delta=0.02)
+
+    def test_next_door_is_at_its_own_level(self):
+        b = self._on_a_hill()
+        s = blender.specification(design.massing(b), out_path="x", bld=b)
+        other = min(s["scene"]["context"],
+                    key=lambda h: min(p[0] for p in h["ring"]))
+        self.assertLess(other["floor"], -0.8)
+
+    def test_steps_reach_the_ground(self):
+        g = {"x0": -10, "y0": -10, "step": 1.0,
+             "z": [[-0.9] * 21 for _ in range(21)]}
+        steps = groundshape.door_steps(1.0, 0.0, g)
+        self.assertGreaterEqual(len(steps), 4)
+        self.assertLess(steps[-1][5] + 0.9, 0.2)      # last riser is a step
+        for a, c in zip(steps, steps[1:]):
+            self.assertLessEqual(a[5] - c[5], 0.2)    # none is a climb
+        self.assertEqual([], groundshape.door_steps(1.0, 0.0, None))
+
+    def test_the_screen_gets_the_same_ground(self):
+        b = self._on_a_hill()
+        look = blender.screen_look(design.massing(b), b)
+        self.assertAlmostEqual(
+            groundshape.at(b.terrain, 3, -9),
+            groundshape.at(look["ground"], 3, -9), delta=0.02)
+        self.assertIn("drive", {m["mat"] for m in look["meshes"]})
+        flat = semi()
+        self.assertIsNone(blender.screen_look(
+            design.massing(flat), flat)["ground"])
 
 
 class TestTheSetting(unittest.TestCase):

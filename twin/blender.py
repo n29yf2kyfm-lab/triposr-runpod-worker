@@ -49,6 +49,7 @@ import subprocess
 import tempfile
 
 from . import house_mesh
+from . import groundshape
 from . import setting as setting_mod
 
 BLENDER = os.environ.get("BLENDER_BIN", "blender")
@@ -75,6 +76,8 @@ def assumed_shape(bld) -> list:
     if not any(f.get("height_m") for f in
                (bld.survey or {}).get("floors") or []):
         out.append("ceiling heights")
+    if not getattr(bld, "terrain", None):
+        out.append("level ground")
     return out
 
 
@@ -367,15 +370,16 @@ def _built(solid, plan, openings, *, near, pipes=True, stack=True):
     form = house_mesh.roof_form(solid)
     return {"shell": solid_mesh(solid, holes), "parts": parts,
             "planes": form["planes"], "ridges": form["ridges"],
-            "roof_kind": form["kind"], "near": near}
+            "roof_kind": form["kind"], "near": near, "floor": 0.0,
+            "ring": [tuple(p[:2]) for p in solid["ring"]]}
 
 
-def _turned(house, cx, cy, ang):
+def _turned(house, cx, cy, ang, up=0.0):
     """A house built at the origin, moved to where the map has it."""
     c, s = math.cos(ang), math.sin(ang)
 
     def go(p):
-        return (cx + p[0] * c - p[1] * s, cy + p[0] * s + p[1] * c, p[2])
+        return (cx + p[0] * c - p[1] * s, cy + p[0] * s + p[1] * c, p[2] + up)
     house["shell"]["verts"] = [go(p) for p in house["shell"]["verts"]]
     for m in house["parts"]:
         m["verts"] = [go(p) for p in m["verts"]]
@@ -383,7 +387,54 @@ def _turned(house, cx, cy, ang):
         p["poly"] = [go(q) for q in p["poly"]]
         p["eave"] = [go(q) for q in p["eave"]]
     house["ridges"] = [[go(q) for q in r] for r in house["ridges"]]
+    house["ring"] = [go((x, y, 0.0))[:2] for x, y in house["ring"]]
+    house["floor"] += up
     return house
+
+
+def _stand(bld, sc, around) -> dict:
+    """Set every house on the surveyed ground, and return that ground.
+
+    Each gets brickwork down to the ground where it falls away from the
+    floor, and the front doors get steps. None if nobody surveyed it."""
+    terrain = getattr(bld, "terrain", None)
+    if not terrain:
+        return None
+    houses = [*sc["blocks"], *around]
+    ground = groundshape.for_picture(terrain, [
+        (min(p[0] for p in h["ring"]), min(p[1] for p in h["ring"]),
+         max(p[0] for p in h["ring"]), max(p[1] for p in h["ring"]),
+         h["floor"]) for h in houses])
+    for h in houses:
+        got = groundshape.skirt([tuple(p) for p in h["ring"]], h["floor"],
+                                ground)
+        if got:
+            h["parts"].append({"mat": "wall", "verts": got[0],
+                               "faces": got[1]})
+    for o in sc["openings"]:
+        if o["kind"] != "door" or o["edge"] != "front":
+            continue
+        (ax, ay), (bx, _) = o["quad"][0][:2], o["quad"][1][:2]
+        doors = [((ax + bx) / 2.0, sc["blocks"][0])]
+        main = sc["plan"][0]
+        for side in sc["joined"]:               # next door is the mirror
+            line = main["x"] + (main["width"] if side == "right" else 0.0)
+            if side in ("left", "right") and around:
+                doors.append((2 * line - doors[0][0], around[0]))
+        for x, h in doors:
+            verts, faces = [], []
+            for x0, y0, x1, y1, z0, z1 in groundshape.door_steps(
+                    x, ay, ground):
+                k = len(verts)
+                verts += [(px, py, z) for z in (z0, z1) for px, py in
+                          ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+                faces += [tuple(k + i for i in f) for f in
+                          ((4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5),
+                           (2, 3, 7, 6), (3, 0, 4, 7))]
+            if verts:
+                h["parts"].append({"mat": "sill", "verts": verts,
+                                   "faces": faces})
+    return ground
 
 
 def _plan(solid, bid):
@@ -485,8 +536,12 @@ def context(massing, bld, sc, cam=None, limit=14) -> list:
                           ridge_along="x")}
         p = dict(_plan(s, "n"), storey_height=main["storey_height"])
         n = max(1, round(float(s["eaves_m"]) / p["storey_height"]))
+        up = 0.0
+        if getattr(bld, "terrain", None):       # its own ground, not ours
+            up = float(groundshape.at(bld.terrain, [q[0] for q in ring],
+                                      [q[1] for q in ring]).mean())
         out.append(_turned(_built(s, p, derived_openings([p], {"n": n}),
-                                  near=False, pipes=False), cx, cy, ang))
+                                  near=False, pipes=False), cx, cy, ang, up))
     return out
 
 
@@ -517,8 +572,19 @@ def screen_look(massing, bld) -> dict:
         for f in faces:
             for i in range(1, len(f) - 1):
                 got[1].extend((f[0] + k, f[i] + k, f[i + 1] + k))
-    for own, houses in ((True, sc["blocks"]),
-                        (False, context(massing, bld, sc, limit=8))):
+    around = context(massing, bld, sc, limit=8)
+    ground = _stand(bld, sc, around)
+    if ground:
+        g = _garden(massing, bld, sc)
+        for mat, quads, lift in (
+                ("road", [r["carriageway"] for r in g["roads"]], 0.10),
+                ("pavement", [p for r in g["roads"]
+                              for p in r["pavements"]], 0.13),
+                ("drive", g["drive"], 0.12)):
+            for q in quads:
+                if max(abs(v) for p in q for v in p) < groundshape.HALF_M:
+                    put(mat, False, *groundshape.drape(q, ground, lift, 0.5))
+    for own, houses in ((True, sc["blocks"]), (False, around)):
         for h in houses:
             for kind in ("wall", "roof"):
                 put(kind, own, h["shell"]["verts"],
@@ -535,7 +601,24 @@ def screen_look(massing, bld) -> dict:
             "frame": _srgb(pal["frame_rgb"]),
             "fascia": _srgb(pal["frame_rgb"])},
         "brick": pal["wall_is_masonry"], "joined": sc["joined"],
-        "openings_from": sc["opening_source"]}
+        "openings_from": sc["opening_source"],
+        # every other line: a metre is plenty to spin round on screen
+        "ground": dict(ground, step=ground["step"] * 2,
+                       z=[r[::2] for r in ground["z"][::2]])
+        if ground else None}
+
+
+def _garden(massing, bld, sc) -> dict:
+    """The made-up garden round the mapped street, for this house."""
+    mapped = getattr(bld, "setting", None) or {}
+    door = next((o for o in sc["openings"] if o["kind"] == "door"
+                 and o["edge"] == "front"), None)
+    return setting_mod.garden(
+        house_mesh.corners(massing["solids"][0]["ring"]), sc["joined"],
+        mapped, seed_rects=[house_mesh.corners(r)
+                            for r in mapped.get("neighbours") or []],
+        door_x=(door["quad"][0][0] + door["quad"][1][0]) / 2.0
+        if door else None)
 
 
 # --------------------------------------------------------- render
@@ -573,15 +656,14 @@ def specification(massing, *, out_path, bld=None, width=1500, height=1000,
                            float(getattr(bld, "anchor_lat", None) or 52.5),
                            float(getattr(bld, "anchor_lon", None) or -1.9))
         sun_alt, sun_az = s["altitude_deg"], s["azimuth_deg"]
-    mapped = getattr(bld, "setting", None) or {}
     sc["context"] = context(massing, bld, sc, cam, limit=24)
-    near = [house_mesh.corners(r) for r in mapped.get("neighbours") or []]
-    door = next((o for o in sc["openings"] if o["kind"] == "door"
-                 and o["edge"] == "front"), None)
-    around = setting_mod.garden(
-        rect, joined, mapped, seed_rects=near,
-        door_x=(door["quad"][0][0] + door["quad"][1][0]) / 2.0
-        if door else None)
+    around = _garden(massing, bld, sc)
+    around["ground"] = _stand(bld, sc, sc["context"])
+    if around["ground"]:
+        # A person stands on the street, wherever the street is.
+        under = groundshape.at(around["ground"], *cam["pos"][:2])
+        cam["pos"][2] = (cam["pos"][2] + under if yaw is None
+                         else max(cam["pos"][2], under + 0.4))
     # nothing may grow between the camera and the house
     around["trees"] = [t for t in around["trees"]
                        if not setting_mod.in_the_way(

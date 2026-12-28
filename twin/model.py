@@ -242,6 +242,7 @@ class Building:
     party_edges: List[str] = field(default_factory=list)
     attached: list = field(default_factory=list)       # rings, in metres
     setting: Optional[dict] = None     # mapped street and neighbours
+    terrain: Optional[dict] = None     # surveyed ground (groundshape.py)
     # WHAT A PERSON HAS VOUCHED FOR. Two facts drive every quantity in
     # this model and neither is truly measured: the storey count (an OSM
     # tag, a LIDAR reading, or a guess) and the fitted rectangle (a best
