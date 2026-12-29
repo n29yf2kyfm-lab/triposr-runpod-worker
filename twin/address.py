@@ -19,6 +19,7 @@ import re
 from . import geodesy, uprn as uprn_mod
 from .provenance import CLASS_DERIVED, Missing, Sourced
 from .providers.epc import EPCRegister, house_key
+from .providers.localosm import LocalOSMProvider
 
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 NEAR_M = 12.0             # a UPRN point may sit just off the outline
@@ -167,6 +168,12 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
         return min(_seg_dist((0.0, 0.0), a, b)
                    for a, b in zip(ring, ring[1:]))
     feats = sorted(fc.value["features"], key=away)
+    if (not feats or away(feats[0]) > NEAR_M) and \
+            fc.provenance.source_provider == LocalOSMProvider.name:
+        # The copy on this machine can be older than the house.
+        now = reg.street(lat, lon, live=True)
+        if now:
+            feats = sorted(now.value["features"], key=away)
     if not feats or away(feats[0]) > NEAR_M:
         return Missing("no building outline is mapped at this address",
                        asked=("overpass",),

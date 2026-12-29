@@ -119,6 +119,15 @@ def _download(url, dest, sha256=None, log=print):
     _checked(dest + ".part", dest, sha256, log)
 
 
+def roads_file(fresh=False, log=print):
+    """The OpenStreetMap file, downloaded if it is not here. outlines.py
+    reads the buildings out of the same one."""
+    os.makedirs(home(), exist_ok=True)
+    if fresh or not os.path.exists(_at("roads.osm.pbf")):
+        _download(ROADS, _at("roads.osm.pbf"), log=log)
+    return _at("roads.osm.pbf")
+
+
 def get(roads=None, jar=None, log=print):
     if not shutil.which("java"):
         raise RuntimeError("needs Java 17 or newer: https://adoptium.net")
@@ -129,9 +138,7 @@ def get(roads=None, jar=None, log=print):
                  JAR_SHA256, log)
     elif not os.path.exists(_at("graphhopper.jar")):
         _download(JAR, _at("graphhopper.jar"), JAR_SHA256, log)
-    if not roads:
-        roads = _at("roads.osm.pbf")
-        _download(ROADS, roads, log=log)
+    roads = roads or roads_file(log=log)
     stop()
     shutil.rmtree(_at("graph"), ignore_errors=True)       # ours, rebuilt here
     log("building the road network")

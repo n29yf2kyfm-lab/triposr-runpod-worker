@@ -1,4 +1,5 @@
-"""The street map and the drive there. No network, no Java, no map file."""
+"""The street map, stored outlines and the drive there. No network, no Java,
+no map file."""
 import gzip
 import json
 import os
@@ -9,8 +10,16 @@ from unittest import mock
 
 import requests
 
-from twin import api, licences, routes, streetmap
-from twin.provenance import Missing
+from twin import (address, api, licences, offline, outlines, routes, streetmap)
+from twin.provenance import CLASS_VERIFIED, Missing, Provenance, Sourced
+from twin.providers.localosm import LocalOSMProvider
+from twin.providers.overpass import OverpassProvider
+from twin.providers.registry import Registry
+
+try:
+    import osmium
+except ImportError:
+    osmium = None
 
 BOUNDS = (-2.5, 52.1, -1.3, 52.9)
 
@@ -176,6 +185,222 @@ class TestOpenFreeMap(unittest.TestCase):
             self.assertIn("OpenStreetMap", licences.get(key).attribution)
         self.assertTrue(licences.check("openfreemap", licences.USE_CACHE,
                                        raises=False))
+
+
+LAT, LON = 52.5, -2.0
+
+
+def square(lat, lon, d=0.0001):
+    return [(lon, lat), (lon + d, lat), (lon + d, lat + d), (lon, lat + d),
+            (lon, lat)]
+
+
+HOUSE = (0, 7, {"building": "house", "addr:housenumber": "7",
+                "building:levels": "2"}, [square(LAT, LON)])
+SCHOOL = (1, 3, {"building": "school"},       # one boundary, in two pieces
+          [square(LAT + .0003, LON)[:3], square(LAT + .0003, LON)[2:]])
+STREET = (0, 9, {"highway": "residential", "name": "High Street"},
+          [[(LON - .001, LAT - .0002), (LON + .001, LAT - .0002)]])
+# Its corner-to-corner box covers the house. The road itself is far away.
+BYPASS = (0, 11, {"highway": "primary", "name": "Bypass"},
+          [[(LON - .05, LAT - .03), (LON - .05, LAT + .03),
+            (LON + .05, LAT + .03)]])
+ABOUT = {"bounds": json.dumps([-2.1, 52.4, -1.9, 52.6]), "as_of": "2026-12-26"}
+
+
+class Live:
+    """The public server: counts the questions, answers with one building."""
+    name, countries, on_this_machine = "overpass", ("*",), False
+
+    def __init__(self, feature=None):
+        self.asked, self.feature = 0, feature
+
+    def ready(self):
+        return True
+
+    def street(self, lat, lon):
+        self.asked += 1
+        if not self.feature:
+            return Missing("none", asked=(self.name,))
+        return Sourced({"features": [self.feature], "roads": []},
+                       Provenance("overpass", "openstreetmap"), CLASS_VERIFIED)
+
+
+class TestOutlinesOnThisMachine(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.at = os.path.join(d.name, "o.sqlite")
+        self.enterContext(mock.patch.dict(os.environ,
+                                          {"TWIN_OUTLINES": self.at}))
+        self.p = LocalOSMProvider()
+
+    def install(self, *things):
+        outlines.build("x", read=lambda pbf, log: (
+            ABOUT, list(things or (HOUSE, SCHOOL, STREET, BYPASS))),
+            log=lambda m: None)
+
+    def test_it_gives_the_house_and_its_street_with_the_date(self):
+        self.install()
+        got = self.p.street(LAT, LON)
+        ids = [f["id"] for f in got.value["features"]]
+        self.assertEqual(ids, ["way/7", "relation/3"])
+        house = got.value["features"][0]
+        self.assertEqual(house["properties"]["housenumber"], "7")
+        self.assertEqual(house["properties"]["levels"], "2")
+        self.assertIsNone(house["properties"]["roof_shape"])
+        self.assertEqual(house["geometry"]["coordinates"][0],
+                         [[round(x, 7), round(y, 7)]
+                          for x, y in square(LAT, LON)])
+        self.assertEqual(got.provenance.observation_date, "2026-12-26")
+        self.assertEqual(licences.check(got.provenance.licence,
+                                        licences.USE_COMMERCIAL), [])
+
+    def test_a_road_that_only_passes_by_is_left_out(self):
+        self.install()
+        got = self.p.street(LAT, LON)
+        self.assertEqual([r["name"] for r in got.value["roads"]],
+                         ["High Street"])
+
+    def test_a_line_straight_through_the_box_is_in_it(self):
+        box = (0, 0, 1, 1)
+        self.assertTrue(outlines._enters([(-1, .5), (2, .5)], *box))
+        self.assertTrue(outlines._enters([(.5, -1), (.5, 2)], *box))
+        self.assertTrue(outlines._enters([(-1, -1), (2, 2)], *box))
+        self.assertFalse(outlines._enters([(-1, .5), (.5, 2.1)], *box))
+        self.assertFalse(outlines._enters([(-1, 2), (2, 2)], *box))
+
+    def test_a_boundary_in_pieces_is_joined_into_one_outline(self):
+        self.install()
+        school = self.p.street(LAT, LON).value["features"][1]
+        (ring,), = school["geometry"]["coordinates"]
+        self.assertEqual(len(ring), 5)
+        self.assertEqual(ring[0], ring[-1])
+
+    def test_pieces_meet_whichever_way_round_they_were_drawn(self):
+        def g(*pts):
+            return [{"lon": x, "lat": y} for x, y in pts]
+        a, b, c, d = (0, 0), (1, 0), (1, 1), (0, 1)
+        for pieces in ([g(a, b, c), g(c, d, a)], [g(a, b, c), g(a, d, c)],
+                       [g(a, b), g(c, d), g(b, c), g(a, d)]):
+            rings = OverpassProvider._rings(pieces)
+            self.assertEqual([len(r) for r in rings], [5], pieces)
+        two = OverpassProvider._rings([g(a, b, c, d, a),
+                                       g((5, 5), (6, 5), (6, 6), (5, 5))])
+        self.assertEqual(len(two), 2)
+
+    def test_the_live_server_is_not_asked_inside_the_area(self):
+        self.install()
+        live = Live()
+        self.assertTrue(Registry([self.p, live]).street(LAT, LON))
+        self.assertEqual(live.asked, 0)
+
+    def test_it_is_asked_outside_the_area_and_when_nothing_is_installed(self):
+        live = Live()
+        got = Registry([self.p, live]).street(LAT, LON)
+        self.assertEqual(live.asked, 1)
+        self.assertEqual(got.asked, ("overpass",))    # not blamed on a file
+        self.install()
+        Registry([self.p, live]).street(51.5, -0.1)
+        self.assertEqual(live.asked, 2)
+        Registry([self.p, live]).street(LAT, LON, live=True)
+        self.assertEqual(live.asked, 3)
+
+    def find(self, live):
+        facts = Sourced({"uprn": 1, "built_form": "detached"},
+                        Provenance("epc", "epc"), CLASS_VERIFIED)
+        index = mock.Mock(available=lambda: True, locate=lambda u: (
+            LAT + .00055, LON + .00055), within=lambda *a: [])
+        return address.find("AB1 2CD", "9", Registry([self.p, live]),
+                            mock.Mock(survey=lambda *a: facts), index)
+
+    def test_a_house_built_since_the_download_is_still_found(self):
+        self.install()
+        new = {"type": "Feature", "id": "way/99", "properties": {},
+               "geometry": {"type": "Polygon", "coordinates": [
+                   [list(p) for p in square(LAT + .0005, LON + .0005)]]}}
+        got = self.find(Live(new))
+        self.assertTrue(got)
+        self.assertEqual(got.value["feature"]["id"], "way/99")
+
+    def test_and_with_no_signal_it_says_there_is_no_outline(self):
+        self.install()
+        self.assertIn("no building outline", self.find(Live()).reason)
+
+    def test_a_build_that_fails_leaves_the_old_one_working(self):
+        self.install()
+
+        def broken(pbf, log):
+            raise OSError("cut short")
+        for bad in (broken, lambda pbf, log: (ABOUT, [])):
+            with self.assertRaises((OSError, RuntimeError)):
+                outlines.build("x", read=bad, log=lambda m: None)
+        self.assertTrue(self.p.street(LAT, LON))
+        self.assertEqual(os.listdir(os.path.dirname(self.at)), ["o.sqlite"])
+
+    def test_a_damaged_file_is_as_good_as_none(self):
+        with open(self.at, "wb") as f:
+            f.write(b"not a database at all, " * 99)
+        self.assertFalse(self.p.ready())
+
+    @unittest.skipUnless(osmium, "needs the osmium reader")
+    def test_it_reads_a_real_openstreetmap_file(self):
+        pts = [(LON, LAT), (LON + .001, LAT), (LON + .001, LAT + .001),
+               (LON, LAT + .001)]
+        xml = ['<osm version="0.6"><bounds minlat="52.4" minlon="-2.1" '
+               'maxlat="52.6" maxlon="-1.9"/>']
+        xml += [f'<node id="{i}" version="1" lat="{y}" lon="{x}"/>'
+                for i, (x, y) in enumerate(pts, 1)]
+
+        def way(i, nodes, **tags):
+            xml.append(f'<way id="{i}" version="1">' + "".join(
+                f'<nd ref="{n}"/>' for n in nodes) + "".join(
+                f'<tag k="{k}" v="{v}"/>' for k, v in tags.items()) + "</way>")
+        way(1, (1, 2, 3, 4, 1), building="yes", name="A", source="x")
+        way(2, (1, 2, 3))
+        way(3, (3, 4, 1))
+        way(4, (1, 2), highway="footway")
+        way(5, (1, 2), highway="residential")
+        xml.append('<relation id="8" version="1">'
+                   '<member type="way" ref="2" role="outer"/>'
+                   '<member type="way" ref="3" role="outer"/>'
+                   '<tag k="type" v="multipolygon"/>'
+                   '<tag k="building" v="yes"/></relation></osm>')
+        src = os.path.join(os.path.dirname(self.at), "small.osm")
+        with open(src, "w") as f:
+            f.write("".join(xml))
+        about, things = outlines._read(src, lambda m: None)
+        self.assertEqual(json.loads(about["bounds"]), [-2.1, 52.4, -1.9, 52.6])
+        self.assertEqual([(t[0], t[1]) for t in things],
+                         [(0, 1), (0, 5), (1, 8)])
+        self.assertEqual(things[0][2], {"building": "yes", "name": "A"})
+        self.assertEqual(len(things[2][3]), 2)
+
+
+class TestOneCommandForEverything(unittest.TestCase):
+    def run_it(self, fresh=False):
+        got, said = [], []
+
+        def part(name, here, ages=True, bad=False):
+            def get(fresh, log):
+                got.append(name)
+                if bad:
+                    raise RuntimeError("needs Java")
+            return name, lambda: here, get, ages
+        failed = offline.run(fresh, (
+            part("map", True), part("roads", False, bad=True),
+            part("outlines", False), part("addresses", True, ages=False)),
+            said.append)
+        return got, failed, " ".join(said)
+
+    def test_it_gets_what_is_missing_and_one_failure_stops_nothing(self):
+        got, failed, said = self.run_it()
+        self.assertEqual(got, ["roads", "outlines"])
+        self.assertEqual(failed, ["roads"])
+        self.assertIn("needs Java", said)
+
+    def test_fresh_replaces_maps_but_not_the_address_index(self):
+        self.assertEqual(self.run_it(True)[0], ["map", "roads", "outlines"])
 
 
 ROUTE = {"paths": [{

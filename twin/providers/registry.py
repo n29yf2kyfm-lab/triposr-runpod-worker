@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from ..provenance import Missing
 from .base import CAP_AVAILABLE, CAP_LIMITED, CAP_NONE, LAYERS, Capability
+from .localosm import LocalOSMProvider
 from .nominatim import NominatimProvider
 from .overpass import OverpassProvider
 from .uk import UKProvider
@@ -27,6 +28,7 @@ class Registry:
         self.providers = providers if providers is not None else [
             UKProvider(),          # country-specific first
             NominatimProvider(),   # worldwide address fallback
+            LocalOSMProvider(),    # footprints on this machine, where stored
             OverpassProvider(),    # worldwide footprints
         ]
 
@@ -49,14 +51,14 @@ class Registry:
         globals_ = [p for p in self.providers if "*" in p.countries]
         return specific + globals_
 
-    def _try(self, method: str, _route_country, *args, **kw):
+    def _try(self, method: str, _route_country, *args, _live=False, **kw):
         # _route_country picks the provider ORDER and is not passed on;
         # a provider that also takes a `country` filter gets it through
         # **kw. Naming them the same collided on every geocode call.
         asked, details = [], []
         for p in self.for_country(_route_country):
             fn = getattr(p, method, None)
-            if fn is None:
+            if fn is None or not p.ready() or _live and p.on_this_machine:
                 continue
             asked.append(p.name)
             try:
@@ -84,8 +86,10 @@ class Registry:
     def buildings(self, west, south, east, north, country=None):
         return self._try("buildings", country, west, south, east, north)
 
-    def street(self, lat, lon, country=None):
-        return self._try("street", country, lat, lon)
+    def street(self, lat, lon, country=None, live=False):
+        """live: skip the copy on this machine, which may be a few weeks old,
+        and ask for the map as it is today."""
+        return self._try("street", country, lat, lon, _live=live)
 
     def roads(self, west, south, east, north, country=None):
         return self._try("roads", country, west, south, east, north)

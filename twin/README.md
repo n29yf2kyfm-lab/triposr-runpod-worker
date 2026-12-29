@@ -75,15 +75,24 @@ commercial use — see STAGE 0.
     node twin/e2e.js                            # 19 browser E2E
     node twin/e2e_twin.js                       # 55 browser E2E, the editor
     node twin/e2e_house.js                      # 16 browser E2E, address and render
-    python3 -m unittest twin.test_maps          # 19 offline: street map, directions
+    python3 -m unittest twin.test_maps          # 33 offline: street map, outlines, directions
     node twin/e2e_maps.js                       # 18 browser E2E, street map, directions
 
 ## Street map and directions
 
-Free tools, no key, no account. Get the two downloads once:
+Free tools, no key, no account. One command gets everything the app keeps on
+your own machine, and leaves alone what is already there:
 
-    python3 -m twin.streetmap get     # 130 MB: streets for 40 km round Birmingham
-    python3 -m twin.routes get        # 105 MB: route planner and Birmingham's roads
+    pip install osmium
+    python3 -m twin.offline           # about 235 MB, and 620 MB for addresses
+    python3 -m twin.offline --fresh   # newer maps, every month or two
+
+| part | on its own | needs |
+|---|---|---|
+| street map, 40 km round Birmingham | `python3 -m twin.streetmap get` | the `pmtiles` program, or Go to build it |
+| house outlines and streets | `python3 -m twin.outlines build` | `pip install osmium` |
+| directions | `python3 -m twin.routes get` | Java 17+ |
+| address index | `python3 -m twin.uprn build --download` | |
 
 | tool | what it does here |
 |---|---|
@@ -94,16 +103,21 @@ Free tools, no key, no account. Get the two downloads once:
 | GraphHopper | plans the drive to the job, on this machine (`routes.py`, needs Java 17+) |
 
 Without the downloads the app still runs: the street map comes from
-OpenFreeMap and Directions says what is missing.
+OpenFreeMap, outlines from a public Overpass server (seconds to half a minute
+for a new address, instead of milliseconds), and Directions says what is
+missing.
 
 - **The street map is a picture.** Our own engine still decides which building
   was tapped, and nothing is measured off the map.
 - **Nobody is told where you are looking** inside the downloaded area. Outside
   it, OpenFreeMap sees which squares are asked for, from this server.
 - **Drive times are for clear roads.** There is no live traffic.
-- **Roads cover Birmingham and the eastern Black Country** (52.36 to 52.64 N,
-  2.21 to 1.68 W). For more, give `twin.routes get --roads` a bigger
-  OpenStreetMap extract.
+- **Outlines and roads cover Birmingham and the near Black Country** (52.38 to
+  52.63 N, 2.20 to 1.70 W). For more, give `twin.outlines build --pbf` and
+  `twin.routes get --roads` a bigger OpenStreetMap extract.
+- **A house newer than the download is still found.** Outside the area, or
+  where the stored map has no building at the address, the live server is
+  asked instead.
 
 Openrouteservice does the same job as GraphHopper and is not used. Organic
 Maps, CoMaps and OsmAnd are phone apps on the same map data; there is nothing

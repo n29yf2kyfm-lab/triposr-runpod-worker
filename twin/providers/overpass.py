@@ -66,6 +66,7 @@ out body geom;"""
 
 class OverpassProvider(Provider):
     name = "overpass"
+    licence = LICENCE
     countries = ("*",)
     capabilities = {
         "building": Capability(
@@ -85,6 +86,21 @@ class OverpassProvider(Provider):
         self.session = session or requests.Session()
         self._live_mirror = None
         self._guard, self._asking = threading.Lock(), {}
+
+    # localosm.py answers the same questions out of a file, by replacing the
+    # next three and nothing else.
+    def _ask(self, query, what, south, west, north, east):
+        """(elements, cached) for one box."""
+        data, cached = self._post(query)
+        return data.get("elements", []), cached
+
+    def _elsewhere(self, south, west, north, east):
+        """A Missing if this box is not ours to answer for."""
+        return None
+
+    def _as_of(self):
+        """The date of the data, where the source gives one."""
+        return None
 
     def _post(self, query: str, timeout=45):
         """The answer, from the cache if anybody has asked before. Two
@@ -146,8 +162,8 @@ class OverpassProvider(Provider):
             source_provider=self.name,
             source_dataset="openstreetmap",
             source_identifier=f"{el.get('type')}/{el.get('id')}",
-            licence=LICENCE,
-            observation_date=None,
+            licence=self.licence,
+            observation_date=self._as_of(),
             accuracy_m=FOOTPRINT_ACCURACY_M,
             confidence=0.8,
             processing_method="OSM way geometry, as traced"
@@ -163,21 +179,44 @@ class OverpassProvider(Provider):
             ring.append(ring[0])
         return ring
 
+    @classmethod
+    def _rings(cls, lines):
+        """Closed outlines from a building's boundary lines. A big building
+        is often traced in several pieces that meet end to end; closing each
+        piece on itself instead draws slivers that are not there."""
+        lines = [list(g) for g in lines if g and len(g) > 1]
+        rings = [g for g in lines if g[0] == g[-1]]
+        loose = [g for g in lines if g[0] != g[-1]]
+        while loose:
+            run = loose.pop(0)
+            while run[0] != run[-1]:
+                for i, g in enumerate(loose):
+                    if g[0] == run[-1] or g[-1] == run[-1]:
+                        run += (g if g[0] == run[-1] else g[::-1])[1:]
+                        del loose[i]
+                        break
+                else:
+                    break                    # a gap in the map: close it here
+            rings.append(run)
+        return [r for r in map(cls._ring, rings) if r]
+
     def street(self, lat, lon):
         """{features, roads}: the buildings and streets round a point, in
         one request instead of three."""
         s = math.floor(lat / CELL_LAT) * CELL_LAT - EDGE_LAT
         w = math.floor(lon / CELL_LON) * CELL_LON - EDGE_LON
-        box = (f"({s:.5f},{w:.5f},{s + CELL_LAT + 2 * EDGE_LAT:.5f},"
-               f"{w + CELL_LON + 2 * EDGE_LON:.5f})")
+        n, e = s + CELL_LAT + 2 * EDGE_LAT, w + CELL_LON + 2 * EDGE_LON
+        no = self._elsewhere(s, w, n, e)
+        if no is not None:
+            return no
+        box = f"({s:.5f},{w:.5f},{n:.5f},{e:.5f})"
         q = (f'[out:json][timeout:45];(way["building"]{box};'
              f'relation["building"]["type"="multipolygon"]{box};'
              f'way["highway"~"^({_STREETS})$"]{box};);out body geom;')
         try:
-            data, cached = self._post(q)
-        except Exception as e:
-            return transport_missing(self.name, "building", e)
-        els = data.get("elements", [])
+            els, cached = self._ask(q, ("building", "highway"), s, w, n, e)
+        except Exception as err:
+            return transport_missing(self.name, "building", err)
         feats = self._features(
             [el for el in els if "building" in (el.get("tags") or {})], cached)
         if not feats:
@@ -190,9 +229,10 @@ class OverpassProvider(Provider):
                  and "building" not in el["tags"]])},
             Provenance(
                 source_provider=self.name, source_dataset="openstreetmap",
-                source_identifier=f"bbox/{w:.5f},{s:.5f}", licence=LICENCE,
+                source_identifier=f"bbox/{w:.5f},{s:.5f}",
+                licence=self.licence, observation_date=self._as_of(),
                 accuracy_m=FOOTPRINT_ACCURACY_M, confidence=0.8,
-                processing_method="Overpass building and highway query"),
+                processing_method="OpenStreetMap buildings and streets"),
             CLASS_VERIFIED)
 
     @staticmethod
@@ -209,21 +249,24 @@ class OverpassProvider(Provider):
         if (east - west) * (north - south) > 0.0025:
             return Missing("area too large for a road query",
                            asked=(self.name,))
+        no = self._elsewhere(south, west, north, east)
+        if no is not None:
+            return no
         q = (f'[out:json][timeout:45];way["highway"~"^({_STREETS})$"]'
              f'({south},{west},{north},{east});out tags geom;')
         try:
-            data, cached = self._post(q)
+            els, _ = self._ask(q, ("highway",), south, west, north, east)
         except Exception as e:
             return transport_missing(self.name, "roads", e)
-        out = self._lines(data.get("elements", []))
+        out = self._lines(els)
         if not out:
             return Missing("no street is mapped here", asked=(self.name,))
         return sourced(out, Provenance(
             source_provider=self.name, source_dataset="openstreetmap",
             source_identifier=f"bbox/{west:.5f},{south:.5f}",
-            licence=LICENCE, accuracy_m=FOOTPRINT_ACCURACY_M,
-            confidence=0.8,
-            processing_method="Overpass highway query"), CLASS_VERIFIED)
+            licence=self.licence, observation_date=self._as_of(),
+            accuracy_m=FOOTPRINT_ACCURACY_M, confidence=0.8,
+            processing_method="OpenStreetMap streets"), CLASS_VERIFIED)
 
     def _features(self, elements, cached):
         feats = []
@@ -235,10 +278,9 @@ class OverpassProvider(Provider):
                     continue
                 geometry = {"type": "Polygon", "coordinates": [ring]}
             elif el.get("type") == "relation":
-                outers = [self._ring(m.get("geometry"))
-                          for m in el.get("members", [])
-                          if m.get("role") == "outer"]
-                outers = [r for r in outers if r]
+                outers = self._rings([m.get("geometry")
+                                      for m in el.get("members", [])
+                                      if m.get("role") == "outer"])
                 if not outers:
                     continue
                 geometry = {"type": "MultiPolygon",
@@ -293,12 +335,15 @@ class OverpassProvider(Provider):
                 "area too large for a footprint query",
                 asked=(self.name,),
                 detail="Zoom in: buildings load below about a 3 km box.")
+        no = self._elsewhere(south, west, north, east)
+        if no is not None:
+            return no
         q = _QUERY.format(s=south, w=west, n=north, e=east, timeout=45)
         try:
-            data, cached = self._post(q)
+            els, cached = self._ask(q, ("building",), south, west, north, east)
         except Exception as e:
             return transport_missing(self.name, "building", e)
-        feats = self._features(data.get("elements", []), cached)
+        feats = self._features(els, cached)
         if not feats:
             return Missing(
                 "no buildings mapped here in OpenStreetMap",
@@ -309,8 +354,9 @@ class OverpassProvider(Provider):
         prov = Provenance(
             source_provider=self.name, source_dataset="openstreetmap",
             source_identifier=f"bbox/{west:.5f},{south:.5f},{east:.5f},{north:.5f}",
-            licence=LICENCE, accuracy_m=FOOTPRINT_ACCURACY_M, confidence=0.8,
-            processing_method=f"Overpass way+relation query, {len(feats)} "
+            licence=self.licence, observation_date=self._as_of(),
+            accuracy_m=FOOTPRINT_ACCURACY_M, confidence=0.8,
+            processing_method=f"OpenStreetMap ways and relations, {len(feats)} "
                               f"features" + (" (cached)" if cached else ""))
         return sourced({"type": "FeatureCollection", "features": feats},
                        prov, CLASS_VERIFIED)

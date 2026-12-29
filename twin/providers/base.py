@@ -63,6 +63,12 @@ class Provider(abc.ABC):
     name: str = "unnamed"
     countries: tuple = ()            # ISO 3166-1 alpha-2, or ("*",) global
     capabilities: dict = {}          # layer -> Capability
+    on_this_machine: bool = False    # answers from a file, not the network
+
+    def ready(self) -> bool:
+        """False for something that is simply not installed here, which is
+        then not asked and not listed as having failed."""
+        return True
 
     def capability(self, layer: str) -> Capability:
         return self.capabilities.get(
