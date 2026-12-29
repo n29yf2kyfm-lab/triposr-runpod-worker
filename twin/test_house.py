@@ -275,9 +275,62 @@ class TestOneHomeOutOfAPair(unittest.TestCase):
         r = self._find({101: (3.4, 4.0), 102: (10.2, 4.0)}, uprn=102)
         self.assertEqual((6.8, 13.6), self._width(r))
 
-    def test_unequal_homes_are_cut_between_their_points(self):
-        r = self._find({101: (2.0, 4.0), 102: (5.0, 4.0)})
+    def _size(self, m2):
+        return {"floors": [dict(SURVEY["floors"][0], area_m2=m2)]}
+
+    def test_the_survey_says_when_homes_are_not_equal(self):
+        points = {101: (2.0, 4.0), 102: (5.0, 4.0)}
+        r = self._find(points, **self._size(21.7))
         self.assertEqual((0.0, 3.5), self._width(r))
+
+    def test_points_a_few_metres_out_do_not_move_the_party_wall(self):
+        """Both numbers sat in one half, so a home surveyed at 51 m2 a floor
+        came out at 100 and the one next door at 36."""
+        for me, want in ((101, (0.0, 6.8)), (102, (6.8, 13.6))):
+            r = self._find({101: (0.4, 4.0), 102: (5.0, 4.0)}, uprn=me)
+            self.assertEqual(want, self._width(r))
+            self.assertEqual([], r.value["notes"][1:])
+
+    def test_a_point_just_outside_its_own_house_still_counts(self):
+        """Searching for the other half of that pair gave both houses."""
+        r = self._find({101: (3.4, 4.0), 102: (14.6, 4.0)})
+        self.assertEqual((0.0, 6.8), self._width(r))
+        self.assertEqual(2, r.value["homes"])
+
+    def test_but_not_one_that_belongs_to_the_building_next_door(self):
+        reg = mock.Mock()
+        reg.street.return_value = sourced({"features": [
+            feature(0, 0, 6.8, 7.94), feature(8, 0, 14.8, 7.94, "way/2")]})
+        register = mock.Mock()
+        register.survey.return_value = sourced(SURVEY)
+        r = address.find("AB1 2CD", "9", reg, register,
+                         FakeIndex({101: (3.4, 4.0), 102: (8.5, 4.0)}))
+        self.assertEqual(1, r.value["homes"])
+
+    def test_an_outline_of_one_home_is_left_whole(self):
+        """Next door's point strayed into an outline that is already the
+        right size for the home that was asked for."""
+        r = self._find({101: (3.0, 4.0), 102: (6.5, 4.0)}, (0, 0, 6.8, 7.94))
+        self.assertEqual((0.0, 6.8), self._width(r))
+        self.assertEqual(1, r.value["homes"])
+
+    def test_two_numbers_on_one_spot_are_one_house(self):
+        r = self._find({101: (3.4, 4.0), 102: (10.2, 4.0),
+                        103: (10.2, 4.0), 104: (3.4, 4.0)})
+        self.assertEqual((0.0, 6.8), self._width(r))
+        self.assertEqual(2, r.value["homes"])
+
+    def test_a_home_with_an_extension_is_judged_on_its_total(self):
+        self.assertEqual(44.0, address.surveyed_m2(
+            dict(SURVEY, extensions=1, floor_area_m2=88.0)))
+        self.assertEqual(40.18, address.surveyed_m2(SURVEY))
+        self.assertIsNone(address.surveyed_m2({}))
+
+    def test_an_outline_that_cannot_be_this_home_is_pointed_out(self):
+        r = self._find({101: (3.4, 4.0)}, (0, 0, 13.6, 20.0))
+        self.assertIn("Check the size", " ".join(r.value["notes"]))
+        r = self._find({101: (3.4, 4.0)}, (0, 0, 6.8, 7.94))
+        self.assertEqual([], r.value["notes"])
 
     def test_a_detached_house_is_never_cut(self):
         r = self._find({101: (3.4, 4.0), 102: (10.2, 4.0)},
@@ -288,6 +341,11 @@ class TestOneHomeOutOfAPair(unittest.TestCase):
         r = self._find({100 + i: (0.5 + i * 0.6, 4.0) for i in range(1, 20)})
         self.assertFalse(r)
         self.assertIn("19 homes", r.reason)
+
+    def test_the_registers_address_line_is_not_in_the_survey(self):
+        r = self._find({101: (3.4, 4.0)}, address="9, HIGH STREET")
+        self.assertEqual("9, HIGH STREET", r.value["line"])
+        self.assertNotIn("address", r.value["survey"])
 
     def test_an_address_with_no_building_is_refused(self):
         r = self._find({101: (3.4, 200.0)})
@@ -319,6 +377,22 @@ class TestSurveyedSize(unittest.TestCase):
     def test_a_house_that_is_not_a_rectangle_fails_the_check(self):
         fl = [dict(SURVEY["floors"][0], exposed_wall_m=24.0)]
         self.assertIsNone(model.surveyed_rectangle(dict(SURVEY, floors=fl)))
+
+    def test_a_near_miss_is_settled_by_the_map(self):
+        """A step in the front wall adds a metre of wall and nothing else.
+        The floor and party wall still agree with the outline of the roof."""
+        fl = [dict(SURVEY["floors"][0], exposed_wall_m=19.5)]
+        s = dict(SURVEY, floors=fl)
+        self.assertIsNone(model.surveyed_rectangle(s))
+        w, d = model.surveyed_rectangle(s, (6.54, 8.06))
+        self.assertAlmostEqual(5.84 + 0.29 + model.PARTY_HALF_M, w, places=2)
+        self.assertAlmostEqual(6.88 + 0.58, d, places=2)
+        self.assertIsNone(model.surveyed_rectangle(s, (6.54, 9.5)))
+        b = semi(survey=s)
+        self.assertAlmostEqual(6.24, b.existing().width, places=1)
+        self.assertTrue(b.walls_from_survey())
+        self.assertIn("does not show", " ".join(b.notes))
+        self.assertNotIn("does not show", " ".join(semi().notes))
 
     def test_a_detached_house(self):
         s = dict(SURVEY, built_form="detached", measured="outside", floors=[
@@ -1356,14 +1430,14 @@ class TestAddressInTheApp(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
-    def _open(self, uprn=101):
+    def _open(self, uprn=101, line=None):
         """The app, restarted, and the same address typed again."""
         self.api._houses.clear()
         self.api._projects.clear()
         found = sourced({"feature": feature(0, 0, 6.8, 7.94), "lat": LAT,
                          "lon": LON, "survey": dict(SURVEY, uprn=uprn),
                          "homes": 2, "attached": [], "notes": [],
-                         "neighbours": []})
+                         "neighbours": [], "line": line})
         none = Missing("off", asked=("test",))
         reg = mock.Mock()
         for m in ("elevation", "street", "surface"):
@@ -1374,6 +1448,22 @@ class TestAddressInTheApp(unittest.TestCase):
             got = self.http.post("/api/project", json={
                 "postcode": "AB1 2CD", "number": "9"}).get_json()
         return got["project_id"], got["building"]
+
+    def test_a_number_on_its_own_still_faces_its_own_road(self):
+        """The side road is nearer, but the register says High Street."""
+        f = geodesy.LocalFrame(LAT, LON)
+        roads = [{"name": n, "kind": "residential", "line": [
+            list(f.to_lonlat(*a)), list(f.to_lonlat(*b))]} for n, a, b in (
+                ("Side Road", (10, -50), (10, 60)),
+                ("High Street", (-50, -15), (60, -15)))]
+        with mock.patch.object(self.api, "_surroundings",
+                               return_value=(roads, [])):
+            self.assertAlmostEqual(
+                270, self._open()[1]["anchor"]["bearing_deg"] % 360, delta=1)
+            _, b = self._open(line="9, HIGH STREET")
+        self.assertAlmostEqual(
+            0, (b["anchor"]["bearing_deg"] + 1) % 360 - 1, delta=1)
+        self.assertNotIn("HIGH STREET", str(b))         # used, not kept
 
     def test_what_they_told_us_is_there_next_time(self):
         pid, b = self._open()

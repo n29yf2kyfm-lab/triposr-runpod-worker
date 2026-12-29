@@ -387,7 +387,8 @@ class Building:
     def walls_from_survey(self):
         """Is the house still the size the assessor's figures give?
         False once somebody has moved a wall."""
-        dims, ex = surveyed_rectangle(self.survey), self.existing()
+        dims, ex = surveyed_rectangle(
+            self.survey, _outline_sides(self)), self.existing()
         return bool(dims and ex and all(
             abs(a - b) < 0.005 for a, b in zip(
                 sorted(dims), sorted((ex.width, ex.depth)))))
@@ -547,7 +548,10 @@ def survey_storey_height(survey):
 PARTY_HALF_M = 0.11       # this home's half of a one-brick party wall
 
 
-def surveyed_rectangle(survey):
+EAVES_M = 0.3             # how far a roof edge usually stands off its wall
+
+
+def surveyed_rectangle(survey, outline=None):
     """(frontage, depth) outside the walls from the assessor's figures,
     or None when they do not describe a plain rectangle.
 
@@ -556,6 +560,11 @@ def surveyed_rectangle(survey):
     measured in the rooms. Floor area, exposed wall and party wall are
     three figures for two unknowns, so the third one CHECKS the answer:
     a house with a bay or a rear wing fails it and keeps its outline.
+
+    A porch or a step in the front wall fails it too, though, by a little.
+    So on a near miss the map is asked instead: if `outline` (frontage,
+    depth) is the floor and party wall that were measured plus ordinary
+    eaves, those two figures are right and the wall length has the step in.
     """
     s = survey or {}
     if s.get("extensions") or s.get("measured") not in ("inside", "outside"):
@@ -579,13 +588,31 @@ def surveyed_rectangle(survey):
         w, shared = half - d, 0
     else:
         return None
-    if w <= 1.0 or d <= 1.0 or abs(w * d - area) / area > 0.04:
+    if w <= 1.0 or d <= 1.0:
         return None
+    off = abs(w * d - area) / area
+    witness = off > 0.04
+    if witness:
+        if not (outline and shared and off <= 0.12):
+            return None
+        w = area / d
     if s["measured"] == "inside":
         t = s.get("wall_thickness_m") or 0.3
         w += (2 - shared) * t + shared * PARTY_HALF_M
         d += 2.0 * t
+    if witness and max(abs(outline[0] - w - (2 - shared) * EAVES_M),
+                       abs(outline[1] - d - 2.0 * EAVES_M)) > 0.5:
+        return None
     return round(w, 3), round(d, 3)
+
+
+def _outline_sides(bld):
+    """(across, along) the party wall, of the outline the map gave."""
+    if not bld.traced_ring:
+        return None
+    xs, ys = zip(*(p[:2] for p in bld.traced_ring))
+    w, d = max(xs) - min(xs), max(ys) - min(ys)
+    return (d, w) if {"front", "rear"} & set(bld.party_edges) else (w, d)
 
 
 def street_side(feature, roads, typed=""):
@@ -823,7 +850,7 @@ def _apply_surveyed_rectangle(bld, blk, survey):
 
     The party wall stays where it is, because it is the line two homes
     share; every other side comes in evenly."""
-    dims = surveyed_rectangle(survey)
+    dims = surveyed_rectangle(survey, _outline_sides(bld))
     if not dims:
         return
     w, d = dims
@@ -845,6 +872,11 @@ def _apply_surveyed_rectangle(bld, blk, survey):
         f"sizes an energy assessor measured on site. The map outline is "
         f"{blk.width:.2f} x {blk.depth:.2f} m because it is traced round "
         f"the roof edge.")
+    if not surveyed_rectangle(survey):
+        bld.notes.append(
+            "The assessor measured a little more outside wall than a plain "
+            "rectangle has, so there is a small bay, porch or step in the "
+            "walls that this model does not show.")
     move_origin(bld, left, near)
     blk.width, blk.depth = w, d
 

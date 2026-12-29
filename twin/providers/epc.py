@@ -183,7 +183,8 @@ class EPCRegister:
             except Exception as e:
                 return transport_missing(self.name, "energy survey", e)
             self.cache.put(key, self.name, LICENCE, facts, ttl=90 * 86400)
-        facts = dict(facts, uprn=facts.get("uprn") or latest.get("uprn"))
+        facts = dict(facts, uprn=facts.get("uprn") or latest.get("uprn"),
+                     address=latest.get("addressLine1"))
         return sourced(facts, Provenance(
             source_provider=self.name, source_dataset="domestic EPC",
             source_identifier=f"uprn/{facts['uprn']}", licence=LICENCE,

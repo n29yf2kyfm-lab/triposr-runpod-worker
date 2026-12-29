@@ -334,7 +334,7 @@ def create_project():
     from . import commands as cmd_mod
     from . import model as model_mod
     body = request.get_json(silent=True) or {}
-    survey, attached, uprn, touching = None, (), None, ()
+    survey, attached, uprn, touching, line = None, (), None, (), None
     if body.get("postcode") and body.get("number"):
         found = _house(str(body["postcode"]).strip().upper(),
                        str(body["number"]))
@@ -345,6 +345,7 @@ def create_project():
         survey, attached = v["survey"], v["attached"]
         uprn = v.get("uprn") or (survey or {}).get("uprn")
         touching = v.get("touching") or ()
+        line = v.get("line")        # so "96" on its own still finds its road
         label = f"{body['number']}, {body['postcode']}"
     else:
         lat, lon = body.get("lat"), body.get("lon")
@@ -369,7 +370,7 @@ def create_project():
         feature, lidar=(lidar.value if lidar else None), address=label,
         survey=survey, attached=attached,
         front_bearing=model_mod.street_side(
-            feature, roads, str(body.get("number") or "")))
+            feature, roads, f"{body.get('number') or ''} {line or ''}"))
     if lidar:
         roofshape_mod.apply(bld, surface, parts_mod.apply(bld, surface))
     # after the parts are found: that can move the corner everything on the

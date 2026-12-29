@@ -24,6 +24,8 @@ from .providers.localosm import LocalOSMProvider
 POSTCODE = re.compile(r"\b([A-Z]{1,2}\d[A-Z\d]?)\s*(\d[A-Z]{2})\b", re.I)
 NEAR_M = 12.0             # a UPRN point may sit just off the outline
 MAX_HOMES = 12            # beyond this it is flats, not a terrace
+POINT_SLACK_M = 3.0       # and so may next door's
+SAME_SPOT_M = 0.6         # two numbers on one spot are one house
 MIN_SHARED_M = 2.5        # less of a shared wall than this is a corner touching
 
 
@@ -45,6 +47,13 @@ def _outer(geom):
     return (geom["coordinates"][0] if geom["type"] == "Polygon"
             else geom["coordinates"][0][0])
 
+# An outline is traced round the roof; the assessor measured the rooms. This is
+# the usual ratio between them: the middle of the Birmingham homes that have an
+# outline to themselves and a survey to compare it with.
+ROOF_OVER_ROOMS = 1.28
+CLEARLY = 0.15            # how much nearer another cut must be to be believed
+FITS = 0.45               # past this the outline and the survey disagree
+
 
 def _clip(ring, axis, lo, hi):
     """The part of a ring whose projection on `axis` lies in [lo, hi]."""
@@ -64,13 +73,12 @@ def _clip(ring, axis, lo, hi):
     return ring
 
 
-def split_homes(ring, points):
+def split_homes(ring, points, halfway=False):
     """One ring per home, in the order of `points` (all in metres).
 
     Homes in a pair or terrace are built to one plan, so the outline is
-    divided equally along the line the points run in. If a point does
-    not fall in its own share the homes are not equal, and the cut goes
-    halfway between neighbouring points instead.
+    divided equally along the line the points run in. `halfway` cuts midway
+    between neighbouring points instead, for homes that are not equal.
     """
     from .model import oriented_bbox
     n = len(points)
@@ -88,14 +96,56 @@ def split_homes(ring, points):
     lo, hi = min(proj), max(proj)
     order = sorted(range(n), key=lambda i: along[i])
     cuts = [lo + (hi - lo) * k / n for k in range(n + 1)]
-    if any(not cuts[k] - 0.5 <= along[i] <= cuts[k + 1] + 0.5
-           for k, i in enumerate(order)):
+    if halfway:
         cuts = [lo] + [(along[order[k]] + along[order[k + 1]]) / 2
                        for k in range(n - 1)] + [hi]
     out = [None] * n
     for k, i in enumerate(order):
         out[i] = _clip([tuple(p) for p in ring], axis, cuts[k], cuts[k + 1])
     return out
+
+
+def _area(ring):
+    return abs(sum(p[0] * q[1] - q[0] * p[1]
+                   for p, q in zip(ring, ring[1:] + ring[:1]))) / 2.0
+
+
+def surveyed_m2(facts):
+    """Floor area of one storey inside this home, as the assessor measured
+    it, or None. The rooms listed leave extensions out, so a home that has
+    one is judged on its total instead."""
+    if facts.get("extensions"):
+        total, n = facts.get("floor_area_m2"), facts.get("storeys")
+        return total / n if total and n else None
+    return max((f.get("area_m2") or 0.0 for f in facts.get("floors") or []),
+               default=0.0) or None
+
+
+def misfit(ring, m2):
+    """How far an outline is from the surveyed size: 0 is spot on."""
+    return abs(math.log(max(_area(ring), 0.01) / (m2 * ROOF_OVER_ROOMS)))
+
+
+def cut_home(ring, points, mine, m2):
+    """(this home's ring, the other homes' rings) out of a shared outline.
+
+    Property-number points are only good to a metre or two, so they say how
+    many homes there are and in what order, not where the party wall is.
+    The survey says how big this home is, and that settles it: an equal
+    share, unless a cut between the points, or no cut at all (the outline is
+    this home and next door's point strayed in), is clearly nearer.
+    """
+    ways = [split_homes(ring, points)]
+    if m2 and len(points) > 1:
+        ways += [split_homes(ring, points, halfway=True),
+                 [list(ring) if i == mine else None
+                  for i in range(len(points))]]
+    fits = [misfit(w[mine], m2) for w in ways] if m2 else [0.0]
+    best = min(range(len(ways)), key=lambda i: fits[i])
+    if fits[0] - fits[best] < CLEARLY:
+        best = 0
+    return ways[best][mine], [r for i, r in enumerate(ways[best])
+                              if i != mine and r]
 
 
 def next_door(ring, others, frame, index, most):
@@ -146,7 +196,10 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
     survey = (register or EPCRegister()).survey(postcode, number)
     if not survey:
         return survey
-    facts = survey.value
+    # The register's address line is licensed to look at, not to keep: it says
+    # which road the house faces and goes no further than that.
+    facts = dict(survey.value)
+    line = facts.pop("address", None)
     if not index.available():
         return Missing("the property-number index is not installed",
                        asked=("os-open-uprn",), detail=index.HOW_TO)
@@ -161,11 +214,11 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
         return fc
     frame = geodesy.LocalFrame(lat, lon)
 
-    def away(f):
-        if geodesy.point_in_polygon(lon, lat, f["geometry"]):
+    def away(f, x=lon, y=lat):
+        if geodesy.point_in_polygon(x, y, f["geometry"]):
             return 0.0
         ring = [frame.to_m(*p[:2]) for p in _outer(f["geometry"])]
-        return min(_seg_dist((0.0, 0.0), a, b)
+        return min(_seg_dist(frame.to_m(x, y), a, b)
                    for a, b in zip(ring, ring[1:]))
     feats = sorted(fc.value["features"], key=away)
     if (not feats or away(feats[0]) > NEAR_M) and \
@@ -184,9 +237,14 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
 
     lons = [p[0] for p in _outer(building["geometry"])]
     lats = [p[1] for p in _outer(building["geometry"])]
-    inside = [(u, frame.to_m(lo, la)) for u, la, lo in
-              index.within(min(lons), min(lats), max(lons), max(lats))
-              if geodesy.point_in_polygon(lo, la, building["geometry"])]
+    dlat, dlon = POINT_SLACK_M / 111320.0, POINT_SLACK_M / 68000.0
+    inside = []
+    for u, la, lo in index.within(min(lons) - dlon, min(lats) - dlat,
+                                  max(lons) + dlon, max(lats) + dlat):
+        if geodesy.point_in_polygon(lo, la, building["geometry"]) or (
+                away(building, lo, la) <= POINT_SLACK_M
+                and min(feats, key=lambda f: away(f, lo, la)) is building):
+            inside.append((u, frame.to_m(lo, la)))
     if facts["uprn"] not in [u for u, _ in inside]:
         inside.append((facts["uprn"], (0.0, 0.0)))
     if facts.get("built_form") == "detached":
@@ -197,20 +255,26 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
             asked=("os-open-uprn",),
             detail="It is mapped as one block of flats, so a single home "
                    "cannot be cut out of its outline.")
-    rings = split_homes(ring, [p for _, p in inside])
-    mine = [u for u, _ in inside].index(facts["uprn"])
+    points = [p for u, p in inside if u == facts["uprn"]]
+    flat = re.search("flat|maisonette", str(facts.get("dwelling")), re.I)
+    for u, p in inside:
+        if u != facts["uprn"] and (flat or all(
+                math.dist(p, q) > SAME_SPOT_M for q in points)):
+            points.append(p)
+    m2 = None if flat else surveyed_m2(facts)
+    own, others = cut_home(ring, points, 0, m2)
 
     def lonlat(r):
         out = [list(frame.to_lonlat(x, y)) for x, y in r]
         return out + [out[0]]
     feature = {
         "type": "Feature", "id": building.get("id"),
-        "geometry": {"type": "Polygon", "coordinates": [lonlat(rings[mine])]},
+        "geometry": {"type": "Polygon", "coordinates": [lonlat(own)]},
         "properties": dict(building.get("properties") or {})}
-    attached = [lonlat(r) for i, r in enumerate(rings) if i != mine]
+    attached = [lonlat(r) for r in others]
     touching = []
     if facts.get("built_form") != "detached":
-        touching = next_door(rings[mine], [
+        touching = next_door(own, [
             (f, [frame.to_m(*p[:2]) for p in _outer(f["geometry"])])
             for f in feats[1:40]], frame, index,
             2 if "terrace" in str(facts.get("built_form")) else 1)
@@ -223,13 +287,20 @@ def find(postcode, number, reg, register=None, index=uprn_mod):
     if touching:
         notes.append("Next door is mapped as its own outline, hard against "
                      "this one, so the wall between them is shared.")
-    if len(rings) > 1:
+    homes = 1 + len(others)
+    if homes > 1:
         notes.append(
-            f"The map draws {len(rings)} homes as one building. This model "
+            f"The map draws {homes} homes as one building. This model "
             f"is this home only, cut at the party wall.")
+    if m2 and misfit(own, m2) > FITS:
+        notes.append(
+            f"Check the size of this one. The map outline covers "
+            f"{_area(own):.0f} m\u00b2 and the energy survey measured "
+            f"{m2:.0f} m\u00b2 a floor, so one of them is wrong.")
     return Sourced(
         value={"feature": feature, "lat": lat, "lon": lon, "survey": facts,
-               "attached": attached, "homes": len(rings), "notes": notes,
+               "line": line,
+               "attached": attached, "homes": homes, "notes": notes,
                "neighbours": [f for f in feats[1:40] if f not in touching],
                "touching": [f.get("id") for f in touching]},
         provenance=survey.provenance, classification=CLASS_DERIVED)
